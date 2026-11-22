@@ -76,6 +76,14 @@ CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-sonnet-4-20250514")
 
 AI_TEMPERATURE = _env_float("AI_TEMPERATURE", 0.6)
 AI_MAX_TOKENS = _env_int("AI_MAX_TOKENS", 600)
+AI_TIMEOUT = _env_int("AI_TIMEOUT", 60)
+AI_DEEP_MODEL = _env("AI_DEEP_MODEL", OLLAMA_MODEL)
+AI_ROUTER_ENABLED = _env_bool("AI_ROUTER_ENABLED", True)
+AI_METRICS_ENABLED = _env_bool("AI_METRICS_ENABLED", True)
+AI_CONTEXT_MESSAGES = _env_int("AI_CONTEXT_MESSAGES", 14)
+AI_SUMMARY_TRIGGER = _env_int("AI_SUMMARY_TRIGGER", 24)
+AI_BENCHMARK_TIMEOUT = _env_int("AI_BENCHMARK_TIMEOUT", 45)
+OLLAMA_EMBED_MODEL = _env("OLLAMA_EMBED_MODEL", "nomic-embed-text")
 
 # ---------------------------------------------------------------- voice
 STT_MODEL = _env("STT_MODEL", "base.en")          # tiny.en is faster, small.en smarter
@@ -96,6 +104,26 @@ ELEVENLABS_VOICE_ID = _env("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")
 VOICE_LOCK_ENABLED = _env_bool("VOICE_LOCK_ENABLED", True)
 VOICE_MATCH_THRESHOLD = _env_float("VOICE_MATCH_THRESHOLD", 0.78)
 VOICE_ENROLL_SECONDS = _env_int("VOICE_ENROLL_SECONDS", 12)
+VOICE_PROFILES_DIR = DATA_DIR / "voiceprints"
+VOICE_PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+
+# Multi-language / Indian English / Roman Telugu support.
+STT_LANGUAGE = _env("STT_LANGUAGE", "auto")  # auto | en | te | hi
+STT_INITIAL_PROMPT = _env(
+    "STT_INITIAL_PROMPT",
+    "Jarvis, open VS Code, volume penchu, tindi chesanu, weather in Vijayawada, "
+    "send message to Ravi on WhatsApp.",
+)
+STT_MIN_CONFIDENCE = _env_float("STT_MIN_CONFIDENCE", 0.45)
+VAD_ENGINE = _env("VAD_ENGINE", "auto").lower()  # auto | webrtcvad | energy
+VAD_AGGRESSIVENESS = _env_int("VAD_AGGRESSIVENESS", 2)
+VAD_SILENCE_MS = _env_int("VAD_SILENCE_MS", 850)
+NOISE_SUPPRESSION = _env_bool("NOISE_SUPPRESSION", True)
+ECHO_CANCELLATION = _env_bool("ECHO_CANCELLATION", True)
+ECHO_GUARD_MS = _env_int("ECHO_GUARD_MS", 350)
+BARGE_IN_ENABLED = _env_bool("BARGE_IN_ENABLED", True)
+MIC_RETRY_SECONDS = _env_int("MIC_RETRY_SECONDS", 5)
+VOICE_STYLE = _env("VOICE_STYLE", "assistant").lower()  # casual | professional | developer | assistant
 
 # ---------------------------------------------------------------- safety
 CONFIRM_DESTRUCTIVE = _env_bool("CONFIRM_DESTRUCTIVE", True)
@@ -104,6 +132,51 @@ ALLOW_POWER_ACTIONS = _env_bool("ALLOW_POWER_ACTIONS", True)
 ALLOW_SHELL = _env_bool("ALLOW_SHELL", False)
 ALLOW_FILE_DELETE = _env_bool("ALLOW_FILE_DELETE", True)
 PRIVACY_ON_START = _env_bool("PRIVACY_ON_START", False)
+REQUIRE_SECOND_FACTOR = _env_bool("REQUIRE_SECOND_FACTOR", True)
+SECOND_FACTOR_TTL = _env_int("SECOND_FACTOR_TTL", 90)
+SECOND_FACTOR_DIGITS = _env_int("SECOND_FACTOR_DIGITS", 4)
+AUDIT_ENABLED = _env_bool("AUDIT_ENABLED", True)
+SESSION_TTL_HOURS = _env_int("SESSION_TTL_HOURS", 72)
+PAIRING_TTL_SECONDS = _env_int("PAIRING_TTL_SECONDS", 180)
+REMOTE_ACCESS_ENABLED = _env_bool("REMOTE_ACCESS_ENABLED", True)
+RATE_LIMIT_PER_MINUTE = _env_int("RATE_LIMIT_PER_MINUTE", 180)
+ALLOWED_FILE_ROOTS = _env(
+    "ALLOWED_FILE_ROOTS", f"{Path.home()}"
+)
+ADMIN_ACTIONS_ALLOWED = _env_bool("ADMIN_ACTIONS_ALLOWED", False)
+
+# ---------------------------------------------------------------- developer automation
+DEV_ROOTS = _env("DEV_ROOTS", "")  # extra ;-separated folders the agent may edit
+DEV_COMMAND_TIMEOUT = _env_int("DEV_COMMAND_TIMEOUT", 300)
+ALLOW_GIT_PUSH = _env_bool("ALLOW_GIT_PUSH", False)
+ALLOW_DEPENDENCY_INSTALL = _env_bool("ALLOW_DEPENDENCY_INSTALL", False)
+ALLOW_DEV_SERVERS = _env_bool("ALLOW_DEV_SERVERS", True)
+
+# ---------------------------------------------------------------- memory / RAG
+MEMORY_VECTOR_SEARCH = _env("MEMORY_VECTOR_SEARCH", "auto").lower()  # auto | off | ollama
+MEMORY_EXTRACT_ENABLED = _env_bool("MEMORY_EXTRACT_ENABLED", True)
+MEMORY_DEFAULT_TTL_DAYS = _env_int("MEMORY_DEFAULT_TTL_DAYS", 0)  # 0 = never expires
+KNOWLEDGE_DIRS = _env("KNOWLEDGE_DIRS", str(Path.home() / "Documents"))
+MAX_KNOWLEDGE_FILE_MB = _env_int("MAX_KNOWLEDGE_FILE_MB", 25)
+
+# ---------------------------------------------------------------- autonomy
+MAX_PARALLEL_STEPS = _env_int("MAX_PARALLEL_STEPS", 4)
+STEP_TIMEOUT_SECONDS = _env_int("STEP_TIMEOUT_SECONDS", 90)
+PLAN_TIMEOUT_SECONDS = _env_int("PLAN_TIMEOUT_SECONDS", 600)
+STEP_MAX_RETRIES = _env_int("STEP_MAX_RETRIES", 1)
+SCHEDULER_ENABLED = _env_bool("SCHEDULER_ENABLED", True)
+
+# ---------------------------------------------------------------- calendar
+CALENDAR_ICS_URL = _env("CALENDAR_ICS_URL")
+CALENDAR_ICS_PATHS = _env("CALENDAR_ICS_PATHS", "")
+
+# ---------------------------------------------------------------- production
+LOG_JSON = _env_bool("LOG_JSON", False)
+BACKUP_INTERVAL_HOURS = _env_int("BACKUP_INTERVAL_HOURS", 24)
+BACKUP_KEEP = _env_int("BACKUP_KEEP", 7)
+MOBILE_ENABLED = _env_bool("MOBILE_ENABLED", True)
+REQUEST_ID_HEADER = "X-Request-ID"
+TRUST_LOOPBACK = _env_bool("TRUST_LOOPBACK", True)
 
 # ---------------------------------------------------------------- services
 WEATHER_API_KEY = _env("WEATHER_API_KEY")       # optional; Open-Meteo is keyless
@@ -216,6 +289,12 @@ CHROME_PATH = _env(
 BROWSER_HEADLESS = _env_bool("BROWSER_HEADLESS", False)
 BROWSER_LOGIN_TIMEOUT = _env_int("BROWSER_LOGIN_TIMEOUT", 180)
 
+# ---------------------------------------------------------------- plugins / MCP
+PLUGINS_ENABLED = _env_bool("PLUGINS_ENABLED", True)
+# JSON: {"name": {"url": "http://127.0.0.1:7331/mcp"}} or {"name": {"command": "...", "args": []}}
+MCP_SERVERS = _env("MCP_SERVERS", "")
+MCP_TIMEOUT = _env_int("MCP_TIMEOUT", 30)
+
 # ---------------------------------------------------------------- home assistant
 HASS_URL = _env("HASS_URL").rstrip("/")
 HASS_TOKEN = _env("HASS_TOKEN")
@@ -286,7 +365,7 @@ HOST = _env("HOST", "127.0.0.1")
 PORT = _env_int("PORT", 8000)
 LOG_LEVEL = _env("LOG_LEVEL", "INFO").upper()
 DEBUG_MODE = _env_bool("DEBUG_MODE", False)
-VERSION = _env("JARVIS_VERSION", "3.0.0")
+VERSION = _env("JARVIS_VERSION", "3.1.0")
 UPDATE_MANIFEST_URL = _env("UPDATE_MANIFEST_URL")
 
 JARVIS_SYSTEM_PROMPT = f"""You are {ASSISTANT_NAME}, a personal AI assistant for {USER_TITLE}.
@@ -322,12 +401,45 @@ def validate_config() -> list[str]:
 
 
 def setup_logging() -> None:
-    fmt = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
-    logging.basicConfig(
-        level=getattr(logging, LOG_LEVEL, logging.INFO),
-        format=fmt,
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(LOG_DIR / "jarvis.log", encoding="utf-8"),
-        ],
-    )
+    """Console + rotating file logging. Idempotent; LOG_JSON=1 emits JSON lines."""
+    level = getattr(logging, LOG_LEVEL, logging.INFO)
+    root = logging.getLogger()
+    if getattr(root, "_jarvis_configured", False):
+        return
+
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        from logging.handlers import RotatingFileHandler
+
+        handlers.append(RotatingFileHandler(
+            LOG_DIR / "jarvis.log", maxBytes=5_000_000, backupCount=3,
+            encoding="utf-8",
+        ))
+    except OSError:
+        pass
+
+    if _env_bool("LOG_JSON", False):
+        import json as _json
+
+        class _JsonFormatter(logging.Formatter):
+            def format(self, record: logging.LogRecord) -> str:
+                payload = {
+                    "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+                    "level": record.levelname,
+                    "logger": record.name,
+                    "message": record.getMessage(),
+                }
+                if record.exc_info:
+                    payload["exc"] = self.formatException(record.exc_info)
+                return _json.dumps(payload, ensure_ascii=False)
+
+        formatter: logging.Formatter = _JsonFormatter()
+    else:
+        formatter = logging.Formatter("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
+
+    for handler in handlers:
+        handler.setFormatter(formatter)
+        root.addHandler(handler)
+    root.setLevel(level)
+    root._jarvis_configured = True

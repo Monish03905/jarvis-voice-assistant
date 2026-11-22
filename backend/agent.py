@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import logging
 import re
 import threading
@@ -14,13 +13,17 @@ from typing import Any, Callable, Dict, Optional
 
 import config as cfg
 import backend.db as db
+import backend.mcp_client as mcp_client
+import backend.plugins as plugins
 from backend.brain import brain
 from backend.voice import VoiceEngine
 from backend.skills import (
-    browser, email_skill, files, finance, hardware, home, info, news, phone,
-    planner, research, security, system_control, updater, vision,
+    browser, devtools, email_skill, files, finance, hardware, home, info,
+    knowledge, news, phone, planner, productivity, research, security,
+    system_control, updater, vision, vision_extra, workflow,
 )
 from backend.skills import tasks as tasks_skill
+from backend import autonomy, memory, scheduler
 
 log = logging.getLogger(__name__)
 
@@ -28,14 +31,17 @@ HudEmit = Callable[[Dict[str, Any]], Any]
 
 DESTRUCTIVE = {
     "shutdown", "restart", "delete_file", "empty_recycle_bin",
-    "sleep_mode", "hibernate", "apply_updates",
+    "sleep_mode", "hibernate", "apply_updates", "restore_backup",
 }
 
 SLOW_ACTIONS = {"send_whatsapp", "send_instagram", "play_youtube", "call_contact",
                 "open_whatsapp", "read_emails", "phone_diagnose", "check_updates",
                 "apply_updates", "system_health", "test_email", "sync_email_contacts",
                 "deep_research", "quick_research", "analyze_screen", "read_screen_text",
-                "camera_look", "diagnose_slowdown", "home_status"}
+                "camera_look", "diagnose_slowdown", "home_status", "knowledge_ingest",
+                "knowledge_ask", "run_tests", "dev_build", "dev_lint", "dev_install",
+                "backup_project", "restore_backup", "import_calendar", "triage_email",
+                "search_emails", "download_face_model", "mcp_call"}
 
 
 def _seconds(text: str) -> int:
@@ -69,6 +75,7 @@ class JarvisAgent:
         self._last_update_check = 0.0
         self._voice_warned = False
         self.mode = cfg.DEFAULT_MODE
+        self.scheduler = scheduler.Scheduler(self._scheduled_run, hud_emit)
         security.set_privacy(cfg.PRIVACY_ON_START)
         brain.set_mode(self.mode)
 
@@ -84,6 +91,7 @@ class JarvisAgent:
             asyncio.create_task(self._news_loop(), name="news"),
             asyncio.create_task(self._update_loop(), name="updates"),
         ]
+        await self.scheduler.start()
         await self._emit({"type": "agent", "state": "LISTENING"})
         log.info("Agent online. Voice lock=%s enrolled=%s", cfg.VOICE_LOCK_ENABLED, self.voice.enrolled)
         if self.voice.enrolled:
@@ -93,6 +101,7 @@ class JarvisAgent:
 
     async def stop(self) -> None:
         self.voice.stop()
+        await self.scheduler.stop()
         for task in self._tasks:
             task.cancel()
         await self._emit({"type": "agent", "state": "OFFLINE"})
@@ -192,22 +201,67 @@ class JarvisAgent:
 
         # pending confirmation?
         if self.pending and time.time() > self.pending.get("expires", 0):
+            security.audit("confirmation_expired", "high", status="expired",
+                           channel=source)
             self.pending = None
         if self.pending:
             answer = text.lower().strip(" .!?")
+            intent = self.pending["intent"]
+            params = intent.get("parameters") or {}
+            mode = self.pending.get("mode", "explicit")
+            action = intent.get("action", "")
+
+            if mode == "code":
+                if security.authenticate_code(action, params, text, source):
+                    self.pending = None
+                    if action == "run_plan":
+                        reply = await self._run_plan(
+                            params.get("goal", ""), source, confirmed=True,
+                            steps=params.get("steps"),
+                        )
+                    else:
+                        reply = await self._run_action(action, params, source)
+                    await self.say(reply)
+                    return reply
+                if answer in {"no", "nope", "cancel", "stop", "abort"}:
+                    risk = self.pending.get("risk", "critical")
+                    self.pending = None
+                    security.audit(action, risk, "cancelled", channel=source)
+                    reply = "Cancelled, Sir."
+                    await self.say(reply)
+                    return reply
+                if re.search(r"\d", answer):
+                    self.pending["attempts"] = self.pending.get("attempts", 0) + 1
+                    security.audit(action, self.pending.get("risk", "critical"),
+                                   "bad_code", channel=source)
+                    if self.pending["attempts"] >= 3:
+                        self.pending = None
+                        reply = "Too many wrong codes. Cancelled, Sir."
+                    else:
+                        reply = "That code is wrong. Try the digits again, or say cancel."
+                    await self.say(reply)
+                    return reply
+                reply = "I need the code shown on the HUD to continue. Say cancel to abort."
+                await self.say(reply)
+                return reply
+
             if answer in {"yes", "yeah", "yep", "confirm", "do it", "proceed", "go ahead"}:
-                intent = self.pending["intent"]
+                risk = self.pending.get("risk", "high")
                 self.pending = None
-                if intent["action"] == "run_plan":
+                security.audit(action, risk, "confirmed", channel=source)
+                if action == "run_plan":
                     reply = await self._run_plan(
-                        intent["parameters"].get("goal", ""), source, confirmed=True
+                        params.get("goal", ""), source, confirmed=True,
+                        steps=params.get("steps"),
                     )
                 else:
-                    reply = await self._run_action(intent["action"], intent["parameters"], source)
+                    reply = await self._run_action(action, params, source)
                 await self.say(reply)
                 return reply
             if answer in {"no", "nope", "cancel", "stop", "abort"}:
+                risk = self.pending.get("risk", "high")
                 self.pending = None
+                security.audit(action, risk, "cancelled", channel=source)
                 reply = "Cancelled, Sir."
                 await self.say(reply)
                 return reply
@@ -252,31 +306,80 @@ class JarvisAgent:
             db.log_command(source, text, "run_plan", success=not reply.lower().startswith(("i ", "that ")))
             return reply
 
-        if action in DESTRUCTIVE and cfg.CONFIRM_DESTRUCTIVE:
+        if action == "run_workflow":
+            params = intent.get("parameters") or {}
+            name = str(params.get("name") or params.get("workflow") or "").strip()
+            steps = workflow.steps(name)
+            if not steps:
+                reply = (f"I have no workflow called '{name}', Sir."
+                         if name else "Which workflow should I run, Sir?")
+            else:
+                workflow.set_replaying(True)
+                try:
+                    reply = await self._run_plan(f"Workflow: {name}", source, steps=steps)
+                finally:
+                    workflow.set_replaying(False)
+            await self.say(reply)
+            return reply
+
+        params = intent.get("parameters") or {}
+        risk = security.classify(action, params, source)
+        needs_confirm = action in DESTRUCTIVE or (
+            cfg.CONFIRM_DESTRUCTIVE and security.needs_explicit_authorization(action, params, source)
+        )
+        if needs_confirm:
+            code_required = security.needs_second_factor(action, params, source)
+            code = security.start_second_factor(action, params, source) if code_required else ""
             self.pending = {
                 "intent": intent,
                 "expires": time.time() + cfg.CONFIRM_TTL_SECONDS,
+                "risk": risk,
+                "mode": "code" if code_required else "explicit",
+                "attempts": 0,
             }
-            prompt = self._confirmation_prompt(action)
+            prompt = self._confirmation_prompt(action, params, code, risk)
+            await self._emit({
+                "type": "confirm",
+                "action": action,
+                "risk": risk,
+                "code": code,
+                "expires": self.pending["expires"],
+                "message": prompt,
+            })
+            security.audit(action, risk, "confirm_requested", channel=source,
+                           detail={"code_required": bool(code)})
             await self.say(prompt)
             return prompt
 
-        reply = await self._run_action(action, intent.get("parameters") or {}, source)
+        reply = await self._run_action(action, params, source)
         await self.say(reply)
         db.log_command(source, text, action, success=not reply.lower().startswith(("i could not", "i cannot")))
         return reply
 
-    def _confirmation_prompt(self, action: str) -> str:
+    def _confirmation_prompt(self, action: str, params: dict | None = None,
+                             code: str = "", risk: str = "high") -> str:
+        params = params or {}
+        target = params.get("to") or params.get("contact") or params.get("name") or ""
         prompts = {
-            "shutdown": "This will shut down the computer. Say confirm to proceed.",
-            "restart": "This will restart the computer. Say confirm to proceed.",
-            "delete_file": "This will send the file to the Recycle Bin. Say confirm to proceed.",
-            "empty_recycle_bin": "This will permanently empty the Recycle Bin. Say confirm to proceed.",
-            "sleep_mode": "This will put the computer to sleep. Say confirm to proceed.",
-            "hibernate": "This will hibernate the computer. Say confirm to proceed.",
-            "apply_updates": "This will upgrade installed packages. Say confirm to proceed.",
+            "shutdown": "This will shut down the computer",
+            "restart": "This will restart the computer",
+            "delete_file": "This will send the file to the Recycle Bin",
+            "empty_recycle_bin": "This will permanently empty the Recycle Bin",
+            "sleep_mode": "This will put the computer to sleep",
+            "hibernate": "This will hibernate the computer",
+            "apply_updates": "This will upgrade installed packages",
+            "send_whatsapp": f"This will send a WhatsApp message{f' to {target}' if target else ''}",
+            "send_instagram": f"This will send an Instagram message{f' to {target}' if target else ''}",
+            "send_email": f"This will send an email{f' to {target}' if target else ''}",
+            "call_contact": f"This will place a call{f' to {target}' if target else ''}",
         }
-        return prompts.get(action, "That action is destructive. Say confirm to proceed.")
+        head = prompts.get(action, "That action changes things outside JARVIS")
+        if code:
+            return (
+                f"{head}. Say the code {code} within {cfg.SECOND_FACTOR_TTL} seconds "
+                "to confirm, or say cancel."
+            )
+        return f"{head}. Say confirm to proceed, or cancel."
 
     async def _control(self, action: str, params: dict) -> str:
         if action == "set_mode":
@@ -322,82 +425,125 @@ class JarvisAgent:
 
         return "That control is not recognised, Sir."
 
-    async def _run_plan(self, goal: str, source: str, confirmed: bool = False) -> str:
+    async def _run_plan(self, goal: str, source: str, confirmed: bool = False,
+                        steps: list[dict] | None = None) -> str:
         goal = (goal or "").strip()
-        await self._emit({"type": "agent", "state": "THINKING"})
+        if steps is None:
+            await self._emit({"type": "agent", "state": "THINKING"})
+            try:
+                steps, note = await asyncio.wait_for(
+                    asyncio.to_thread(planner.make_plan, goal, self.history), timeout=35
+                )
+            except asyncio.TimeoutError:
+                return "Planning took too long, Sir. Ask me again in a moment."
+            if not steps:
+                await self._emit({"type": "plan", "status": "failed", "goal": goal, "steps": []})
+                return note
+        else:
+            note = "Resuming the approved plan."
+
+        needs_confirm = planner.needs_confirmation(steps) or autonomy.needs_authorization(steps)
+        if not confirmed and cfg.CONFIRM_DESTRUCTIVE and needs_confirm:
+            risks = [security.classify(step.get("action", ""), step.get("parameters", {}), source)
+                     for step in steps]
+            risk = max(risks, key=lambda value: security.RISK_ORDER.get(value, 0), default="high")
+            code_required = risk == "critical" and cfg.REQUIRE_SECOND_FACTOR
+            code = security.start_second_factor("run_plan", {"goal": goal}, source) if code_required else ""
+            self.pending = {
+                "intent": {"action": "run_plan",
+                           "parameters": {"goal": goal, "steps": steps}},
+                "expires": time.time() + cfg.CONFIRM_TTL_SECONDS,
+                "risk": risk,
+                "mode": "code" if code_required else "explicit",
+                "attempts": 0,
+            }
+            if code:
+                prompt = (
+                    f"This plan will {planner.describe(steps)}. Say the code {code} "
+                    f"within {cfg.SECOND_FACTOR_TTL} seconds to proceed."
+                )
+            else:
+                prompt = (
+                    f"This plan will {planner.describe(steps)}. "
+                    "Some steps need your approval - say confirm to proceed."
+                )
+            await self._emit({"type": "confirm", "action": "run_plan", "risk": risk,
+                              "code": code, "expires": self.pending["expires"], "message": prompt})
+            await self._emit({"type": "plan", "status": "pending", "goal": goal, "steps": steps})
+            security.audit("run_plan", risk, "confirm_requested", channel=source,
+                           detail={"steps": [s.get("action") for s in steps],
+                                   "code_required": bool(code)})
+            return prompt
+
+        prepared, error = autonomy.validate(steps)
+        if not prepared:
+            await self._emit({"type": "plan", "status": "failed", "goal": goal, "steps": []})
+            return error or "I could not build a safe plan, Sir."
+        run = autonomy.DagRun(goal, prepared)
+        outcome = await run.run(self._run_action, self._emit)
+        return run.summary(outcome)
+
+    # --------------------------------------------------------------- execute
+    async def _scheduled_run(self, goal: str) -> str:
         try:
             steps, note = await asyncio.wait_for(
                 asyncio.to_thread(planner.make_plan, goal, self.history), timeout=35
             )
         except asyncio.TimeoutError:
-            return "Planning took too long, Sir. Ask me again in a moment."
+            return "Planning timed out."
         if not steps:
-            await self._emit({"type": "plan", "status": "failed", "goal": goal, "steps": []})
             return note
+        prepared, error = autonomy.validate(steps)
+        if not prepared:
+            return error
+        if autonomy.needs_authorization(prepared):
+            return "I need your confirmation before running this scheduled job."
+        run = autonomy.DagRun(goal, prepared)
+        outcome = await run.run(self._run_action, self._emit)
+        return run.summary(outcome)
 
-        if not confirmed and cfg.CONFIRM_DESTRUCTIVE and planner.needs_confirmation(steps):
-            self.pending = {
-                "intent": {"action": "run_plan", "parameters": {"goal": goal}},
-                "expires": time.time() + cfg.CONFIRM_TTL_SECONDS,
-            }
-            prompt = (
-                f"This plan will {planner.describe(steps)}, including an external message. "
-                "Say confirm to proceed."
-            )
-            await self._emit({"type": "plan", "status": "pending", "goal": goal, "steps": steps})
-            return prompt
-
-        run = planner.PlanRun(goal, steps)
-        await self._emit({"type": "plan", "status": "running", "id": run.id,
-                          "goal": goal, "steps": run.steps})
-        last = ""
-        failed = False
-        for index, step in enumerate(run.steps):
-            if security.halted():
-                run.mark(index, "skipped")
-                run.finish("stopped")
-                await self._emit({"type": "plan", "status": "stopped", "id": run.id,
-                                  "goal": goal, "steps": run.steps})
-                return "Stopped on your emergency order, Sir."
-            await self._emit({"type": "plan", "status": "step", "id": run.id,
-                              "goal": goal, "index": index, "steps": run.steps})
-            result = await self._run_action(step["action"], step["parameters"], source)
-            last = str(result)
-            ok = not last.lower().startswith(("i could not", "i cannot", "that action"))
-            run.mark(index, "done" if ok else "failed", last)
-            await self._emit({"type": "plan", "status": "running", "id": run.id,
-                              "goal": goal, "index": index, "steps": run.steps})
-            if not ok:
-                failed = True
-                break
-
-        status = "failed" if failed else "done"
-        run.finish(status)
-        await self._emit({"type": "plan", "status": status, "id": run.id,
-                          "goal": goal, "steps": run.steps})
-        done = sum(1 for step in run.steps if step["status"] == "done")
-        if failed:
-            return f"The plan stopped after {done} of {len(run.steps)} steps, Sir. {last}"
-        return f"Plan complete, Sir. {done} steps done. {last}"
-
-    # --------------------------------------------------------------- execute
     async def _run_action(self, action: str, params: dict, source: str) -> str:
         await self._emit({"type": "agent", "state": "WORKING", "action": action})
         started = time.time()
+        risk = security.classify(action, params, source)
+        target = next(
+            (str(params.get(key)) for key in ("to", "contact", "name", "path", "app")
+             if params.get(key)), None
+        )
         timeout = 75 if action in SLOW_ACTIONS else 30
+        status = "failed"
         try:
+            if action in {"delete_file", "delete_folder"}:
+                raw = params.get("path") or params.get("file")
+                if raw:
+                    security.safe_path(str(raw))
             result = await asyncio.wait_for(
                 asyncio.to_thread(self.execute, action, params), timeout=timeout
             )
             ok = not str(result).lower().startswith(("i could not", "i cannot", "that action"))
+            status = "ok" if ok else "failed"
+        except PermissionError as exc:
+            result = str(exc)
+            ok = False
+            status = "denied"
         except asyncio.TimeoutError:
             result = "That took too long, Sir. I have stopped waiting."
             ok = False
+            status = "timeout"
         except Exception as exc:
             log.exception("action %s failed", action)
             result = f"I hit an error doing that, Sir. {exc}"
             ok = False
+            status = "error"
         elapsed = round(time.time() - started, 1)
+        if ok:
+            workflow.capture(action, params)
+        security.audit(action, risk, status, target=target, channel=source,
+                       detail={"seconds": elapsed})
+        try:
+            memory.episode(action, status, str(result))
+        except Exception:
+            log.debug("episode write failed", exc_info=True)
         await self._emit({
             "type": "action", "action": action, "ok": ok,
             "message": result, "seconds": elapsed,
@@ -421,6 +567,99 @@ class JarvisAgent:
                 return int(float(re.sub(r"[^0-9.\-]", "", raw) or default))
             except ValueError:
                 return default
+
+        # ---- developer automation
+        if action == "git_status":
+            return devtools.git(get("path") or None, "status")
+        if action == "git_diff":
+            return devtools.git(get("path") or None, "diff")
+        if action == "git_log":
+            return devtools.git(get("path") or None, "log")
+        if action == "git_add":
+            return devtools.git(get("path") or None, "add")
+        if action == "git_commit":
+            return devtools.git(get("path") or None, "commit", get("message"))
+        if action == "git_push":
+            return devtools.git(get("path") or None, "push")
+        if action == "run_tests":
+            return devtools.run_tests(get("path") or None, get("runner") or "auto")
+        if action == "dev_build":
+            return devtools.build(get("path") or None)
+        if action == "dev_lint":
+            return devtools.lint(get("path") or None)
+        if action == "dev_install":
+            return devtools.install_deps(get("path") or None)
+        if action == "project_summary":
+            return devtools.project_summary(get("path") or None)
+        if action == "backup_project":
+            return devtools.backup_project(get("path") or None, get("label"))
+        if action == "list_backups":
+            return devtools.list_backups()
+        if action == "restore_backup":
+            return devtools.restore_backup(get("name", "backup"), get("path") or None)
+
+        # ---- workflows
+        if action == "workflow_start":
+            return workflow.start(get("name", "text"))
+        if action == "workflow_stop":
+            return workflow.stop()
+        if action == "workflow_cancel":
+            return workflow.cancel()
+        if action == "list_workflows":
+            return workflow.describe()
+        if action == "delete_workflow":
+            return workflow.remove(get("name"))
+
+        # ---- vision extras
+        if action == "scan_qr":
+            return vision_extra.scan_qr(get("source") or "screen")
+        if action == "detect_faces":
+            return vision_extra.detect_faces(get("source") or "camera")
+        if action == "presence_check":
+            return vision_extra.presence_check(get("source") or "camera")
+        if action == "forget_presence_baseline":
+            return vision_extra.forget_presence_baseline()
+        if action == "download_face_model":
+            return vision_extra.download_face_model()
+
+        # ---- productivity
+        if action == "add_habit":
+            return productivity.add_habit(get("name", "habit"))
+        if action == "log_habit":
+            return productivity.log_habit(get("name", "habit"))
+        if action == "list_habits":
+            return productivity.habits_text()
+        if action == "start_focus":
+            return productivity.start_focus(num("minutes", default=25), get("label") or "focus")
+        if action == "stop_focus":
+            return productivity.stop_focus(str(p.get("completed", "true")).lower() != "false")
+        if action == "focus_status":
+            return productivity.focus_text()
+        if action == "daily_report":
+            return productivity.daily_report()
+        if action == "weekly_report":
+            return productivity.weekly_report()
+        if action == "export_calendar":
+            return productivity.export_calendar(get("path"))
+        if action == "import_calendar":
+            return productivity.import_calendar(get("source", "path"))
+
+        # ---- email intelligence
+        if action == "triage_email":
+            return email_skill.triage(limit=num("limit", default=10),
+                                      account=get("account") or None)
+        if action == "search_emails":
+            return email_skill.search_emails(get("query", "text"),
+                                             limit=num("limit", default=8),
+                                             account=get("account") or None)
+
+        # ---- browser reading
+        if action == "read_page":
+            return browser.read_current_page(limit=num("limit", default=3000))
+        if action == "list_tabs":
+            return browser.list_tabs()
+        if action == "switch_tab":
+            return browser.switch_tab(num("index", default=1))
 
         # ---- system
         if action == "open_app":
@@ -688,13 +927,62 @@ class JarvisAgent:
 
         # ---- memory / reminders
         if action == "remember":
-            db.remember(get("text", "value", "query"))
-            return "Noted, Sir."
+            result = memory.remember(get("text", "value", "query"),
+                                     kind=get("kind", default="fact"),
+                                     importance=num("importance", default=4))
+            if not result.get("ok"):
+                return result.get("error", "I could not store that, Sir.")
+            return ("I already knew that, Sir." if result.get("duplicate")
+                    else "Noted, Sir.")
         if action == "recall":
-            items = db.recall(get("query") or None)
+            items = memory.recall(get("query") or None, limit=num("limit", default=8))
             if not items:
                 return "I have not stored anything about that, Sir."
             return "I remember: " + "; ".join(item["text"] for item in items[:6]) + "."
+        if action == "forget_memory":
+            result = memory.forget(get("text", "query", "id"))
+            return "Forgotten, Sir." if result["ok"] else "I could not find that memory, Sir."
+        if action == "memory_stats":
+            data = memory.stats()
+            return (
+                f"I hold {data['total']} memories: "
+                + ", ".join(f"{layer} {count}" for layer, count in data["by_layer"].items())
+                + f". Search index {'on' if data['fts'] else 'off'}."
+            )
+        if action == "schedule_job":
+            result = scheduler.schedule(
+                get("goal", "text", "command"),
+                get("when", "time", "at"),
+                num("repeat_seconds", default=0) or None,
+            )
+            if not result["ok"]:
+                return result["error"]
+            when = result.get("run_at") or "shortly"
+            return f"Scheduled job {result['id']} for {when}, Sir."
+        if action == "list_jobs":
+            return scheduler.describe_jobs()
+        if action == "cancel_job":
+            job_id = num("id", "job_id")
+            return ("Cancelled." if db.cancel_job(job_id)
+                    else "I could not find a pending job with that number, Sir.")
+        if action == "knowledge_ingest":
+            paths = get("path", "paths", "folder", "directory") or cfg.KNOWLEDGE_DIRS
+            result = knowledge.ingest(paths)
+            if not result["documents"]:
+                return "There was nothing readable to index, Sir."
+            return (
+                f"Indexed {result['ready']} new document(s); {result['failed']} failed. "
+                + knowledge.describe()
+            )
+        if action == "knowledge_ask":
+            answer = knowledge.ask(get("question", "query", "text"))
+            sources = ", ".join(source["title"] for source in answer["sources"][:4])
+            return answer["answer"] + (f" Sources: {sources}." if sources else "")
+        if action == "knowledge_status":
+            return knowledge.describe()
+        if action == "forget_knowledge":
+            knowledge.forget(num("doc_id", "id"))
+            return "Removed from the knowledge base, Sir."
         if action == "add_reminder":
             due = get("when", "time", "due_at") or None
             db.add_reminder(get("text", "reminder"), tasks_skill.parse_when(due))
@@ -724,7 +1012,16 @@ class JarvisAgent:
             status = browser.login_status()
             return f"WhatsApp state: {status.get('whatsapp')}. Instagram: {status.get('instagram')}."
 
-        # ---- plugins
+        # ---- plugins and MCP
+        if action == "mcp_call":
+            try:
+                result = mcp_client.call_tool(
+                    str(get("server") or ""), str(get("tool") or ""),
+                    get("arguments") if isinstance(get("arguments"), dict) else {},
+                )
+                return result.get("text") or "The MCP tool returned no text, Sir."
+            except mcp_client.MCPError as exc:
+                return f"MCP call failed, Sir. {exc}"
         if action in self._plugins:
             try:
                 return str(self._plugins[action](p))
@@ -1203,36 +1500,100 @@ class JarvisAgent:
         m = re.fullmatch(r"remember (?:that )?(.+)", original, re.IGNORECASE)
         if m:
             return intent("remember", text=m.group(1))
-        if re.fullmatch(r"what do you remember(?: about (.+))?", t):
-            return intent("recall", query="")
+        m = re.fullmatch(r"what do you remember(?: about (.+))?", t)
+        if m:
+            return intent("recall", query=m.group(1) or "")
         m = re.fullmatch(r"remind me to (.+?)(?: at| by| in) (.+)", original, re.IGNORECASE)
         if m:
             return intent("add_reminder", text=m.group(1), when=m.group(2))
         if re.fullmatch(r"(list|show) (my )?reminders", t):
             return intent("list_reminders")
 
+        # --- developer automation
+        m = re.fullmatch(r"(?:start )?(?:recording|record) (?:a )?(?:workflow|routine)"
+                         r"(?: called| named)?\s*(.*)", t)
+        if m:
+            return intent("workflow_start", name=m.group(1))
+        if re.fullmatch(r"(stop|finish|end) (the )?(recording|workflow recording)", t):
+            return intent("workflow_stop")
+        if re.fullmatch(r"(cancel|discard) (the )?(recording|workflow recording)", t):
+            return intent("workflow_cancel")
+        m = re.fullmatch(r"(?:run|replay|execute) (?:the )?(?:workflow|routine) (.+)", t)
+        if m:
+            return intent("run_workflow", name=m.group(1).strip())
+        if re.fullmatch(r"(list|show) (?:my )?(workflows|routines)", t):
+            return intent("list_workflows")
+        if re.fullmatch(r"(?:run|execute) (?:the )?(?:project )?tests", t):
+            return intent("run_tests")
+        if re.fullmatch(r"git status", t):
+            return intent("git_status")
+        if re.fullmatch(r"back ?up (?:the |my )?project", t):
+            return intent("backup_project")
+        if re.fullmatch(r"(list|show) (?:my )?(project )?backups", t):
+            return intent("list_backups")
+
+        # --- focus, habits, reports, calendar
+        m = re.fullmatch(r"(?:start )?(?:a )?focus (?:session|timer)(?: for| of)? (\d+)"
+                         r" ?(?:min|minutes)?(?: on (.+))?", t)
+        if m:
+            return intent("start_focus", minutes=int(m.group(1)), label=(m.group(2) or "focus"))
+        if re.fullmatch(r"(stop|end|cancel) (?:the )?focus(?: session)?", t):
+            return intent("stop_focus")
+        if re.fullmatch(r"focus (status|summary)|how (?:much|long).*focus", t):
+            return intent("focus_status")
+        m = re.fullmatch(r"add (?:a )?habit (?:called )?(.+)", original, re.IGNORECASE)
+        if m:
+            return intent("add_habit", name=m.group(1).strip())
+        m = re.fullmatch(r"(?:log|did|done|complete) (?:my )?habit (.+)", original, re.IGNORECASE)
+        if m:
+            return intent("log_habit", name=m.group(1).strip())
+        if re.fullmatch(r"(list|show) (?:my )?habits", t):
+            return intent("list_habits")
+        if re.fullmatch(r"(daily|day) (report|briefing)", t):
+            return intent("daily_report")
+        if re.fullmatch(r"(weekly|week) (report|review)", t):
+            return intent("weekly_report")
+        if re.fullmatch(r"export (?:my )?calendar", t):
+            return intent("export_calendar")
+        m = re.fullmatch(r"import (?:my )?calendar(?: from (.+))?", original, re.IGNORECASE)
+        if m:
+            return intent("import_calendar", source=(m.group(1) or "").strip())
+
+        # --- vision extras
+        m = re.fullmatch(r"(?:scan|read) (?:a |the )?qr(?: code)?(?: (?:from|on) (.+))?", t)
+        if m:
+            source = (m.group(1) or "screen").strip()
+            return intent("scan_qr", source="camera" if source in {"camera", "webcam"} else "screen")
+        if re.fullmatch(r"(detect|count|find) faces?|who is (?:there|in the room)", t):
+            return intent("detect_faces")
+        if re.fullmatch(r"presence (?:check|status)|is anyone (?:there|home)", t):
+            return intent("presence_check")
+        if re.fullmatch(r"(?:download|get|install) (?:the )?face model", t):
+            return intent("download_face_model")
+
+        # --- email intelligence / page reading
+        if re.fullmatch(r"(triage|prioriti[sz]e|sort) (?:my )?(emails?|mail|inbox)", t):
+            return intent("triage_email")
+        m = re.fullmatch(r"(?:search|find) (?:my )?(?:emails?|mail) (?:for|about)\s+(.+)",
+                         original, re.IGNORECASE)
+        if m:
+            return intent("search_emails", query=m.group(1).strip())
+        if re.fullmatch(r"(read|summari[sz]e) (?:the |this )?(?:web ?page|page|current page)", t):
+            return intent("read_page")
+        if re.fullmatch(r"(list|show) (?:my )?tabs", t):
+            return intent("list_tabs")
+        m = re.fullmatch(r"switch to tab (\d+)", t)
+        if m:
+            return intent("switch_tab", index=int(m.group(1)))
+
         return None
 
     # ------------------------------------------------------------- plugins
     @staticmethod
     def _load_plugins() -> dict[str, Callable[[dict], Any]]:
-        folder = Path(__file__).resolve().parent / "skills" / "plugins"
-        actions: dict[str, Callable[[dict], Any]] = {}
-        if not folder.exists():
-            return actions
-        for path in folder.glob("*.py"):
-            if path.name.startswith("_"):
-                continue
-            try:
-                spec = importlib.util.spec_from_file_location(f"jarvis_plugin_{path.stem}", path)
-                module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-                spec.loader.exec_module(module)  # type: ignore[union-attr]
-                for name, func in getattr(module, "ACTIONS", {}).items():
-                    if callable(func):
-                        actions[name] = func
-            except Exception as exc:
-                log.warning("plugin %s failed: %s", path.name, exc)
-        return actions
+        if not cfg.PLUGINS_ENABLED:
+            return {}
+        return plugins.load_actions()
 
     # ------------------------------------------------------------ proactive
     async def _reminder_loop(self) -> None:

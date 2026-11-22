@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -87,6 +88,43 @@ INTENT_SCHEMA = {
     "confidence": "0.0-1.0",
     "speech": "short natural sentence to say aloud while performing it",
 }
+
+DEEP_HINTS = re.compile(
+    r"\b(?:analy[sz]e|compare|research|explain|design|architect|strategy|"
+    r"report|essay|step[- ]by[- ]step|in detail|pros and cons)\b",
+    re.IGNORECASE,
+)
+_ACTION_RE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+
+
+def validate_intent(data: Any) -> Optional[Dict[str, Any]]:
+    """Normalise a model-produced intent; reject anything that is not a tool call."""
+    if not isinstance(data, dict):
+        return None
+    action = str(data.get("action") or "").strip().lower()
+    if not _ACTION_RE.fullmatch(action):
+        return None
+    params = data.get("parameters") or {}
+    if not isinstance(params, dict):
+        params = {}
+    clean: Dict[str, Any] = {}
+    for key, value in list(params.items())[:20]:
+        if not isinstance(key, str) or not key.strip():
+            continue
+        if isinstance(value, str):
+            clean[key[:64]] = value[:500]
+        elif isinstance(value, (int, float, bool)) or value is None:
+            clean[key[:64]] = value
+    try:
+        confidence = float(data.get("confidence", 0.6))
+    except (TypeError, ValueError):
+        confidence = 0.6
+    return {
+        "action": action,
+        "parameters": clean,
+        "confidence": max(0.0, min(1.0, confidence)),
+        "speech": str(data.get("speech") or "").strip()[:220],
+    }
 
 
 def _now_context() -> str:
@@ -298,6 +336,10 @@ class Brain:
         self._last_check = 0.0
         self.last_error = ""
         self.mode = cfg.DEFAULT_MODE
+        self._failures: Dict[str, int] = {}
+        self._cooldown_until: Dict[str, float] = {}
+        self._last_latency: Dict[str, float] = {}
+        self._intent_cache: "OrderedDict[str, tuple[float, Dict[str, Any]]]" = OrderedDict()
 
     def set_mode(self, mode: str) -> str:
         mode = (mode or "").lower().strip()
@@ -310,11 +352,64 @@ class Brain:
         return f"\n\nCurrent interface mode: {entry['label']}. {entry['prompt']}"
 
     # -------------------------------------------------------------- provider
+    def _cooling(self, provider: Any) -> bool:
+        return time.time() < self._cooldown_until.get(getattr(provider, "name", "?"), 0.0)
+
+    def _mark_success(self, provider: Any) -> None:
+        name = getattr(provider, "name", "?")
+        self._failures[name] = 0
+        self._cooldown_until[name] = 0.0
+        self.last_error = ""
+
+    def _mark_failure(self, provider: Any, exc: Exception) -> None:
+        name = getattr(provider, "name", "?")
+        self._failures[name] = self._failures.get(name, 0) + 1
+        self.last_error = str(exc)
+        if self._failures[name] >= 3:
+            self._cooldown_until[name] = time.time() + 60
+            log.warning("circuit opened for %s after %d failures: %s",
+                        name, self._failures[name], exc)
+        if self._active is provider:
+            self._active = None
+
+    def _record(self, provider: Any, task: str, started: float, ok: bool,
+                error: str | None = None, prompt: str = "",
+                completion: str = "") -> None:
+        latency = (time.time() - started) * 1000
+        self._last_latency[getattr(provider, "name", "?")] = round(latency, 1)
+        if not cfg.AI_METRICS_ENABLED:
+            return
+        try:
+            db.log_metric(
+                getattr(provider, "name", "unknown"),
+                getattr(provider, "model", ""),
+                task, latency, ok=ok,
+                prompt_tokens=len(prompt) // 4,
+                completion_tokens=len(completion) // 4,
+                error=(error or "")[:300] or None,
+            )
+        except Exception:
+            log.debug("metric write failed", exc_info=True)
+
+    def _route_model(self, provider: Any, text: str, task: str) -> Optional[str]:
+        """Send long or analytical requests to the deep model when it differs."""
+        if not cfg.AI_ROUTER_ENABLED or not isinstance(provider, OllamaProvider):
+            return None
+        if task in {"intent", "classify"}:
+            return None
+        deep = cfg.AI_DEEP_MODEL
+        if deep and deep != cfg.OLLAMA_MODEL and (len(text) > 400 or DEEP_HINTS.search(text)):
+            return deep
+        return None
+
     def _pick(self) -> Any:
         now = time.time()
-        if self._active is not None and now - self._last_check < 30:
+        if (self._active is not None and now - self._last_check < 30
+                and not self._cooling(self._active)):
             return self._active
         for provider in self.providers:
+            if self._cooling(provider):
+                continue
             try:
                 if provider.available():
                     self._active = provider
@@ -334,10 +429,75 @@ class Brain:
             "error": self.last_error,
         }
 
+    def health(self) -> dict:
+        now = time.time()
+        active = self._pick()
+        items = []
+        for provider in self.providers:
+            name = getattr(provider, "name", "?")
+            items.append({
+                "name": name,
+                "model": getattr(provider, "model", ""),
+                "failures": self._failures.get(name, 0),
+                "cooling": now < self._cooldown_until.get(name, 0.0),
+                "last_latency_ms": self._last_latency.get(name),
+            })
+        return {
+            "active": getattr(active, "name", "offline"),
+            "online": active is not None,
+            "provider": getattr(active, "name", "offline"),
+            "model": getattr(active, "model", ""),
+            "error": self.last_error,
+            "route_model": cfg.AI_DEEP_MODEL if cfg.AI_ROUTER_ENABLED else "",
+            "providers": items,
+        }
+
+    def benchmark(self, timeout: float | None = None) -> dict:
+        """One-token probe per provider to compare real latency."""
+        limit = max(5.0, timeout or cfg.AI_BENCHMARK_TIMEOUT)
+        results = []
+        for provider in self.providers:
+            name = getattr(provider, "name", "?")
+            started = time.time()
+            try:
+                if not provider.available():
+                    results.append({"name": name, "ok": False, "error": "unavailable"})
+                    continue
+                provider.chat("Reply with OK only.", [{"role": "user", "content": "ping"}],
+                              max_tokens=4, temperature=0.0)
+                elapsed = (time.time() - started) * 1000
+                if elapsed > limit * 1000:
+                    raise TimeoutError("probe exceeded benchmark timeout")
+                self._mark_success(provider)
+                results.append({"name": name, "ok": True, "latency_ms": round(elapsed, 1)})
+            except Exception as exc:
+                self._mark_failure(provider, exc)
+                results.append({"name": name, "ok": False, "error": str(exc)[:200]})
+        results.sort(key=lambda item: item.get("latency_ms", float("inf")))
+        return {"results": results, "ts": datetime.now().isoformat(timespec="seconds")}
+
+    def reset_circuit(self, name: str | None = None) -> None:
+        if name:
+            self._failures.pop(name, None)
+            self._cooldown_until.pop(name, None)
+        else:
+            self._failures.clear()
+            self._cooldown_until.clear()
+        self.last_error = ""
+        self._active = None
+        self._last_check = 0.0
+
     # -------------------------------------------------------------- utilities
     @staticmethod
-    def _trim(messages: List[Dict[str, str]], limit: int = 14) -> List[Dict[str, str]]:
-        return [{"role": m["role"], "content": m["content"]} for m in messages[-limit:]]
+    def _trim(messages: List[Dict[str, str]], limit: int | None = None) -> List[Dict[str, str]]:
+        limit = max(4, int(limit or cfg.AI_CONTEXT_MESSAGES))
+        kept: List[Dict[str, str]] = []
+        for m in messages[-limit:]:
+            content = str(m.get("content") or "")
+            if len(content) > 3000:
+                content = content[:2000] + "\n...[trimmed]...\n" + content[-800:]
+            kept.append({"role": m["role"], "content": content})
+        return kept
 
     @staticmethod
     def _extract_json(raw: str) -> Optional[dict]:
@@ -360,14 +520,16 @@ class Brain:
 
     def _memory_context(self, query: str) -> str:
         try:
-            facts = db.recall(limit=8)
+            from backend import memory
+
+            learned = memory.context(query, limit=6)
             money = db.money_summary()
             contacts = db.list_contacts()[:20]
         except Exception:
             return ""
         lines: List[str] = []
-        if facts:
-            lines.append("Known facts: " + "; ".join(f["text"] for f in facts))
+        if learned:
+            lines.append(learned)
         if contacts:
             lines.append("Known contacts: " + ", ".join(f"{c['name']} ({c['platform']})" for c in contacts))
         if money["income"] or money["spent"]:
@@ -388,12 +550,19 @@ class Brain:
         if context:
             system += "\n\n" + context
         messages = self._trim([*(history or []), {"role": "user", "content": text}])
+        model = self._route_model(provider, text, "chat")
+        started = time.time()
         try:
-            return provider.chat(system, messages, json_mode=json_mode, max_tokens=max_tokens)
+            reply = provider.chat(system, messages, json_mode=json_mode,
+                                   max_tokens=max_tokens, model=model)
+            self._mark_success(provider)
+            self._record(provider, "chat", started, True, prompt=system + text,
+                         completion=reply or "")
+            return reply
         except Exception as exc:
             log.warning("%s chat failed: %s", provider.name, exc)
-            self.last_error = str(exc)
-            self._active = None
+            self._mark_failure(provider, exc)
+            self._record(provider, "chat", started, False, error=str(exc), prompt=text)
             return ""
 
     def stream_chat(self, text: str, history: List[Dict[str, str]] | None = None,
@@ -404,13 +573,27 @@ class Brain:
             return
         system = (cfg.JARVIS_SYSTEM_PROMPT + "\n\n" + _now_context()
                   + self._mode_prompt() + "\n\nKeep the reply short and speakable.")
+        learned = self._memory_context(text)
+        if learned:
+            system += "\n\n" + learned
         messages = self._trim([*(history or []), {"role": "user", "content": text}])
+        model = self._route_model(provider, text, "stream")
+        started = time.time()
+        chars = 0
+        extra = {"model": model} if model else {}
         try:
-            yield from provider.stream(system, messages, max_tokens=max_tokens)
+            for token in provider.stream(system, messages, max_tokens=max_tokens, **extra):
+                chars += len(token or "")
+                yield token
         except Exception as exc:
             log.warning("stream failed: %s", exc)
-            self.last_error = str(exc)
-            self._active = None
+            self._mark_failure(provider, exc)
+            self._record(provider, "stream", started, False, error=str(exc),
+                         prompt=text, completion="x" * chars)
+            return
+        self._mark_success(provider)
+        self._record(provider, "stream", started, True, prompt=system + text,
+                     completion="x" * chars)
 
     def parse_intent(self, text: str, history: List[Dict[str, str]] | None = None) -> Dict[str, Any]:
         provider = self._pick()
@@ -419,6 +602,10 @@ class Brain:
             return fallback
 
         recent = "\n".join(f"{m['role']}: {m['content']}" for m in (history or [])[-4:])
+        cache_key = f"{text}\u0000{recent}"
+        cached = self._intent_cache.get(cache_key)
+        if cached and time.time() - cached[0] < 90:
+            return dict(cached[1])
         prompt = (
             f"{_now_context()}\n\n{TOOL_SHEET}\n\n"
             "Map the user's command to exactly one action. "
@@ -428,6 +615,7 @@ class Brain:
             + (f"Recent conversation:\n{recent}\n\n" if recent else "")
             + f"User command: {text!r}"
         )
+        started = time.time()
         try:
             raw = provider.chat(
                 "You convert commands into JSON. Output JSON only.",
@@ -436,27 +624,23 @@ class Brain:
             )
         except Exception as exc:
             log.warning("intent provider failed: %s", exc)
-            self._active = None
+            self._mark_failure(provider, exc)
+            self._record(provider, "intent", started, False, error=str(exc), prompt=text)
             return fallback
 
         data = self._extract_json(raw)
-        if not data:
-            log.debug("unparseable intent: %r", raw[:200])
+        intent = validate_intent(data)
+        if not intent:
+            log.debug("unparseable intent: %r", (raw or "")[:200])
+            self._record(provider, "intent", started, False,
+                         error="invalid intent json", prompt=text, completion=raw or "")
             return fallback
-        action = str(data.get("action", "chat")).strip()
-        params = data.get("parameters") or {}
-        if not isinstance(params, dict):
-            params = {}
-        try:
-            confidence = float(data.get("confidence", 0.6))
-        except (TypeError, ValueError):
-            confidence = 0.6
-        return {
-            "action": action,
-            "parameters": params,
-            "confidence": max(0.0, min(1.0, confidence)),
-            "speech": str(data.get("speech") or "").strip(),
-        }
+        self._mark_success(provider)
+        self._record(provider, "intent", started, True, prompt=prompt, completion=raw or "")
+        self._intent_cache[cache_key] = (time.time(), dict(intent))
+        while len(self._intent_cache) > 128:
+            self._intent_cache.popitem(last=False)
+        return intent
 
     def plan(self, goal: str, history: List[Dict[str, str]] | None = None) -> List[dict]:
         """Break a goal into concrete tool steps. Returns [] when unsure."""
@@ -475,6 +659,7 @@ class Brain:
             + (f"Recent conversation:\n{recent}\n\n" if recent else "")
             + f"Goal: {goal!r}"
         )
+        started = time.time()
         try:
             raw = provider.chat(
                 "You are a careful task planner. Output JSON only.",
@@ -483,10 +668,13 @@ class Brain:
             )
         except Exception as exc:
             log.warning("planner provider failed: %s", exc)
-            self._active = None
+            self._mark_failure(provider, exc)
+            self._record(provider, "plan", started, False, error=str(exc), prompt=goal)
             return []
         data = self._extract_json(raw) or {}
         steps = data.get("steps")
+        self._mark_success(provider)
+        self._record(provider, "plan", started, True, prompt=prompt, completion=raw or "")
         return steps if isinstance(steps, list) else []
 
     def summarise(self, text: str, max_words: int = 120) -> str:

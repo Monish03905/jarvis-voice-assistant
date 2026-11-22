@@ -1,0 +1,109 @@
+# Operating JARVIS
+
+## Install
+
+Windows 10/11, Python 3.10+:
+
+```powershell
+.\install.ps1            # venv + deps + .env + HUD build
+.\.venv\Scripts\python.exe start.py
+```
+
+Manual equivalent:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+copy .env.example .env    # then edit
+cd frontend; npm ci; npm run build; cd ..
+.\.venv\Scripts\python.exe start.py
+```
+
+`start.py` flags: `--port 8000`, `--no-browser`, `--no-voice`.
+
+## Everyday use
+
+- Open <http://127.0.0.1:8000>, click **Enroll my voice**, and follow the prompt.
+- Say **"Hey Jarvis"**, then the command. Typed commands work identically.
+- **OPS** opens the console: Systems (capability status), Security (audit,
+  devices, backups), Memory, Knowledge, Jobs, Automation, Links (plugins/MCP).
+- **STOP** halts all automation immediately; **RESUME** restores it. Privacy mode
+  turns off microphone and camera.
+- High-risk actions raise an authorization card. Confirm within the window,
+  optionally entering the numeric code when second factor is enabled.
+
+## Configuration
+
+Everything lives in `.env` (never committed). Key groups:
+
+| Group | Variables |
+| --- | --- |
+| Server | `HOST`, `PORT`, `LOG_LEVEL`, `LOG_JSON` |
+| Brain | `BRAIN_PROVIDER`, `OLLAMA_HOST`, `OLLAMA_MODEL`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `CLAUDE_API_KEY` |
+| Voice | `VOICE_*`, `WAKE_*`, `TTS_*`, `SPEAKER_THRESHOLD` |
+| Security | `TRUST_LOOPBACK`, `REMOTE_ACCESS_ENABLED`, `REQUIRE_SECOND_FACTOR`, `RATE_LIMIT_PER_MINUTE`, `CONFIRM_TTL_SECONDS`, `SECOND_FACTOR_TTL`, `ALLOW_SHELL` |
+| Mail | `MAIL_<LABEL>_ADDRESS`, `MAIL_<LABEL>_PASSWORD`, `MAIL_<LABEL>_SMTP_HOST`, … |
+| Integrations | `HASS_URL`, `HASS_TOKEN`, `MCP_SERVERS`, `NEWS_API_KEY`, `WEATHER_API_KEY` |
+
+Secrets helpers:
+
+```powershell
+.\.venv\Scripts\python.exe tools\collect_keys.py   # guided key entry, writes .env
+.\.venv\Scripts\python.exe tools\link_email.py     # guided mail account setup
+```
+
+## Logs and diagnostics
+
+- Logs: `logs/jarvis.log`, rotated at 5 MB × 3. `LOG_JSON=1` switches to JSON
+  lines for ingestion by other tools.
+- Live snapshot: `GET /api/diagnostics` (secret-free; add `?logs=true` for a
+  redacted tail).
+- Bundle for a bug report:
+
+```powershell
+.\.venv\Scripts\python.exe tools\diagnose.py
+# -> data/diagnostics/jarvis-diagnostics-YYYYmmdd-HHMMSS.zip
+```
+
+The bundle contains version, platform, settings, security switches, capability
+status, DB counts, plugin/MCP names and a redacted log tail. Emails and
+API-key-shaped strings are masked. No tokens or message bodies are included.
+
+## Backup and recovery
+
+- Database snapshot: `POST /api/backup` (or Ops → Security) → `data/backups/jarvis-*.db`.
+  Restore by stopping the server and copying a backup over `data/jarvis.db`.
+- Project rollback: `python tools/…` or voice — "back up my project" /
+  "restore project <name>" (`/api/dev/backups`). Backups are zip files under
+  `data/backups/projects/`; restores are audited.
+- If JARVIS misbehaves: press **STOP**, set `PRIVACY` on, read Ops → Security
+  audit, then generate a diagnostics bundle.
+
+## Tests and CI
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+CI (`.github/workflows/ci.yml`) runs the suite on Windows, a compile check on
+Linux, and a production HUD build. Runs on every push/PR to `main`.
+
+## Versioning and releases
+
+`config.VERSION` (3.1.0) is the single source of truth; it is exposed by
+`/api/status` and `/healthz` and mirrored in `status.json` (asserted by tests).
+Bump it when behaviour changes, rebuild the HUD (`npm run build` inside
+`frontend`), run the tests, commit, and push.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| HUD shows NO LINK | Is the server running? `curl http://127.0.0.1:8000/healthz` |
+| MIC OFF | `--no-voice` used, or voice engine failed; see `/api/voice/diagnostics` |
+| Brain offline | `ollama serve`, model pulled (`ollama pull <model>`), or set a cloud key |
+| Voice rejected | Re-enroll; check `SPEAKER_THRESHOLD`; ambient noise matters |
+| 429 responses | Rate limit hit; wait or raise `RATE_LIMIT_PER_MINUTE` |
+| Confirmation expires | Answer in chat with `confirm` / `cancel` or the code before TTL |
+| Remote device denied | Re-pair (`/api/pair/code`) and verify the token header |
+| WhatsApp asks for QR | Scan once in Chrome; the session persists |

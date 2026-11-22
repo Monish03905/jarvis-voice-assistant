@@ -12,6 +12,8 @@ import ModeBar from './components/ModeBar';
 import AgendaPanel from './components/AgendaPanel';
 import PlanPanel from './components/PlanPanel';
 import Waveform from './components/Waveform';
+import OpsDrawer from './components/OpsDrawer';
+import ConfirmDialog from './components/ConfirmDialog';
 
 const isDev = window.location.port === '3000';
 const API = isDev ? 'http://localhost:8000' : '';
@@ -45,6 +47,8 @@ function App() {
   const [voice, setVoice] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [showEnroll, setShowEnroll] = useState(false);
+  const [showOps, setShowOps] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
   const [clock, setClock] = useState(new Date());
   const [fullscreen, setFullscreen] = useState(false);
   const [agenda, setAgenda] = useState({});
@@ -55,6 +59,7 @@ function App() {
   const [safety, setSafety] = useState({ halted: false, privacy: false });
   const wsRef = useRef(null);
   const reconnectRef = useRef(null);
+  const attemptRef = useRef(0);
 
   const pushToast = useCallback((message) => {
     const id = Date.now() + Math.random();
@@ -188,10 +193,17 @@ function App() {
       const ws = new WebSocket(WS_URL);
       wsRef.current = ws;
 
-      ws.onopen = () => setConnected(true);
+      ws.onopen = () => {
+        attemptRef.current = 0;
+        setConnected(true);
+      };
       ws.onclose = () => {
         setConnected(false);
-        if (!disposed) reconnectRef.current = setTimeout(connect, 3000);
+        if (!disposed) {
+          const delay = Math.min(30000, 800 * 2 ** attemptRef.current);
+          attemptRef.current += 1;
+          reconnectRef.current = setTimeout(connect, delay + Math.random() * 400);
+        }
       };
       ws.onerror = () => setConnected(false);
       ws.onmessage = (event) => {
@@ -205,6 +217,16 @@ function App() {
           case 'transcript':
             addMessage(data.speaker, data.message);
             setPartial('');
+            if (data.speaker === 'user') setPendingConfirm(null);
+            break;
+          case 'confirm':
+            setPendingConfirm({
+              action: data.action,
+              risk: data.risk,
+              code: data.code,
+              expires: data.expires,
+              message: data.message,
+            });
             break;
           case 'partial':
             setPartial(data.text || '');
@@ -347,6 +369,9 @@ function App() {
           >
             {safety.halted ? 'RESUME' : 'STOP'}
           </button>
+          <button className="ghost-btn" onClick={() => setShowOps(true)} title="Operations console">
+            OPS
+          </button>
           <button className="ghost-btn" onClick={toggleFullscreen} title="Toggle fullscreen">
             {fullscreen ? 'EXIT' : 'FULL'}
           </button>
@@ -434,6 +459,16 @@ function App() {
           <div className="toast" key={toast.id}>{toast.message}</div>
         ))}
       </div>
+
+      {showOps && <OpsDrawer api={API} onClose={() => setShowOps(false)} />}
+
+      <ConfirmDialog
+        request={pendingConfirm}
+        onResolve={(answer) => {
+          setPendingConfirm(null);
+          if (answer) runCommand(answer);
+        }}
+      />
 
       {showEnroll && (
         <VoiceEnroll

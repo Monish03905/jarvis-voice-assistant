@@ -29,6 +29,13 @@ PLANNABLE = {
     "check_updates", "analyze_screen", "read_screen_text", "camera_look",
     "home_status", "home_turn", "home_light", "home_climate", "home_scene",
     "deep_research", "set_mode",
+    "git_status", "git_diff", "git_log", "project_summary", "list_backups",
+    "backup_project", "run_tests", "dev_build", "dev_lint",
+    "list_habits", "log_habit", "list_workflows",
+    "start_focus", "focus_status", "daily_report", "weekly_report",
+    "export_calendar", "import_calendar", "scan_qr", "detect_faces",
+    "presence_check", "triage_email", "search_emails", "download_face_model",
+    "read_page", "list_tabs", "switch_tab",
 }
 
 EXTERNAL = {"send_email", "send_whatsapp", "send_instagram", "open_whatsapp"}

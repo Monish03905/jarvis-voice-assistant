@@ -3,24 +3,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import secrets
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import psutil
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.concurrency import iterate_in_threadpool
 
 import config as cfg
 import backend.db as db
+from backend import autonomy, capabilities, mcp_client, memory, plugins, scheduler
 from backend.agent import JarvisAgent
 from backend.brain import brain
-from backend.skills import browser, news, phone, updater
+from backend.skills import browser, knowledge, news, phone, updater
 from backend.skills import email_skill, hardware, home, planner, research, security
+from backend.skills import devtools, productivity, vision_extra, workflow
 from backend.skills import tasks as tasks_skill
 from backend.skills import vision
 from backend.voice import list_microphones
@@ -69,6 +75,58 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_PUBLIC_PATHS = {
+    "/", "/manifest.json", "/sw.js", "/favicon.ico", "/logo192.png",
+    "/logo512.png", "/healthz", "/readyz", "/api/health", "/api/pair",
+}
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _request_token(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return request.query_params.get("token")
+
+
+@app.middleware("http")
+async def security_gate(request: Request, call_next):
+    request_id = request.headers.get(cfg.REQUEST_ID_HEADER) or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    ip = _client_ip(request)
+    local = security.is_loopback(ip) and cfg.TRUST_LOOPBACK
+    ok, retry = security.rate_limit(f"http:{ip}")
+    if not ok:
+        security.audit("rate_limited", "medium", "denied", target=request.url.path,
+                       channel="http", request_id=request_id, detail={"ip": ip})
+        return JSONResponse(
+            {"detail": "Too many requests. Slow down."},
+            status_code=429, headers={"Retry-After": str(retry)},
+        )
+
+    path = request.url.path
+    if not local and cfg.REMOTE_ACCESS_ENABLED:
+        protected = path.startswith("/api/") and path not in _PUBLIC_PATHS
+        if protected:
+            session = security.authenticate(_request_token(request))
+            if not session:
+                security.audit("remote_denied", "high", "denied", target=path,
+                               channel="http", request_id=request_id, detail={"ip": ip})
+                return JSONResponse({"detail": "Pair this device first."}, status_code=401)
+            request.state.device = session
+    elif not local and not cfg.REMOTE_ACCESS_ENABLED:
+        return JSONResponse({"detail": "Remote access is disabled."}, status_code=403)
+
+    response = await call_next(request)
+    response.headers[cfg.REQUEST_ID_HEADER] = request_id
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -127,11 +185,98 @@ class TaskRequest(BaseModel):
     priority: int = 2
 
 
+class MemoryRequest(BaseModel):
+    text: str
+    kind: str = "fact"
+    layer: str = "long"
+    importance: int = 3
+    pinned: bool = False
+
+
+class KnowledgeIngestRequest(BaseModel):
+    paths: Optional[str] = None
+    title: str = ""
+    text: str = ""
+
+
+class KnowledgeAskRequest(BaseModel):
+    question: str
+    limit: int = 5
+
+
+class ScheduleJobRequest(BaseModel):
+    goal: str
+    when: str = ""
+    repeat_seconds: int = 0
+
+
+class DagRequest(BaseModel):
+    goal: str
+    steps: List[Dict[str, Any]]
+    confirm: bool = False
+
+
+class StreamRequest(BaseModel):
+    text: str
+    max_tokens: int = 350
+
+
+class VoiceEnrollRequest(BaseModel):
+    seconds: Optional[int] = None
+    name: str = "owner"
+
+
+class MCPCallRequest(BaseModel):
+    server: str
+    tool: str
+    arguments: Optional[Dict[str, Any]] = None
+
+
+class HabitRequest(BaseModel):
+    name: str
+    cadence: str = "daily"
+
+
+class FocusStartRequest(BaseModel):
+    minutes: int = 25
+    label: str = "focus"
+
+
+class CalendarExportRequest(BaseModel):
+    path: str = ""
+
+
+class CalendarImportRequest(BaseModel):
+    source: str = ""
+
+
+class EmailSearchRequest(BaseModel):
+    query: str
+    account: Optional[str] = None
+
+
+class DevBackupRequest(BaseModel):
+    root: str = "."
+    label: str = ""
+
+
 # ---------------------------------------------------------------------------
 # websocket
 # ---------------------------------------------------------------------------
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    ip = ws.client.host if ws.client else "unknown"
+    local = security.is_loopback(ip) and cfg.TRUST_LOOPBACK
+    if not local:
+        if not cfg.REMOTE_ACCESS_ENABLED:
+            await ws.close(code=4403)
+            return
+        session = security.authenticate(ws.query_params.get("token"))
+        if not session:
+            security.audit("remote_ws_denied", "high", "denied", channel="ws",
+                           detail={"ip": ip})
+            await ws.close(code=4401)
+            return
     await ws.accept()
     _clients.append(ws)
     await ws.send_json({"type": "connected", "version": cfg.VERSION,
@@ -199,15 +344,41 @@ async def voice_status():
         "threshold": cfg.VOICE_MATCH_THRESHOLD,
         "running": bool(engine and engine.running),
         "microphones": list_microphones(),
+        "profiles": engine.profiles() if engine else [],
+        "stt_ready": bool(engine and engine.transcriber.ready),
+        "barge_in": cfg.BARGE_IN_ENABLED,
     }
 
 
-@app.post("/api/voice/enroll")
-async def voice_enroll():
+@app.get("/api/voice/diagnostics")
+async def voice_diagnostics():
     if agent is None:
         raise HTTPException(503, "JARVIS is still starting up")
-    ok, score, mode = await asyncio.to_thread(agent.voice.enroll)
-    return {"ok": ok, "score": score, "mode": mode}
+    return await asyncio.to_thread(agent.voice.diagnostics)
+
+
+@app.get("/api/voice/profiles")
+async def voice_profiles():
+    engine = agent.voice if agent else None
+    return {"profiles": engine.profiles() if engine else []}
+
+
+@app.delete("/api/voice/profiles/{name}")
+async def voice_profile_delete(name: str):
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    return {"ok": agent.voice.remove_profile(name), "profiles": agent.voice.profiles()}
+
+
+@app.post("/api/voice/enroll")
+async def voice_enroll(req: VoiceEnrollRequest | None = None):
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    seconds = req.seconds if req else None
+    name = (req.name if req else "owner") or "owner"
+    ok, score, mode = await asyncio.to_thread(agent.voice.enroll, seconds, name)
+    return {"ok": ok, "score": score, "mode": mode,
+            "profiles": agent.voice.profiles()}
 
 
 @app.post("/api/voice/test")
@@ -246,9 +417,159 @@ async def status():
             for key, value in cfg.MODES.items()
         ],
         "safety": security.status(),
+        "security": await asyncio.to_thread(security.summary),
+        "capabilities": capabilities.summary(),
         "health": await asyncio.to_thread(updater.system_health),
         "stats": db.command_stats(),
     }
+
+
+@app.get("/healthz")
+@app.get("/api/health")
+async def healthz():
+    return {"ok": True, "version": cfg.VERSION, "time": datetime.now().isoformat()}
+
+
+@app.get("/api/diagnostics")
+async def diagnostics_view(logs: bool = False):
+    from backend import diagnostics
+
+    return await asyncio.to_thread(
+        diagnostics.collect, include_logs=logs, include_network=False,
+    )
+
+
+@app.get("/readyz")
+async def readyz():
+    insight = await asyncio.to_thread(db.integrity_check)
+    return JSONResponse(
+        {"ok": insight["ok"] and agent is not None, "database": insight,
+         "agent": agent is not None},
+        status_code=200 if insight["ok"] else 503,
+    )
+
+
+@app.get("/api/capabilities")
+async def capabilities_view(refresh: bool = False):
+    return {"summary": capabilities.summary(),
+            "items": capabilities.registry(refresh=refresh)}
+
+
+@app.get("/api/security")
+async def security_view():
+    return await asyncio.to_thread(security.summary)
+
+
+@app.get("/api/audit")
+async def audit_view(limit: int = 50, risk: Optional[str] = None,
+                     action: Optional[str] = None):
+    return {"events": db.recent_audit(limit=limit, risk=risk, action=action),
+            "summary": db.audit_summary()}
+
+
+@app.get("/api/model-metrics")
+async def model_metrics(hours: int = 24):
+    return db.metrics_summary(hours=hours)
+
+
+@app.get("/api/model/health")
+async def model_health():
+    return await asyncio.to_thread(brain.health)
+
+
+@app.post("/api/model/benchmark")
+async def model_benchmark():
+    return await asyncio.to_thread(brain.benchmark)
+
+
+@app.post("/api/model/reset")
+async def model_reset(name: Optional[str] = None):
+    brain.reset_circuit(name)
+    return {"ok": True, "health": await asyncio.to_thread(brain.health)}
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: StreamRequest):
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(400, "Empty message")
+    history = list(agent.history)
+    tokens = brain.stream_chat(text, history, max_tokens=max(32, req.max_tokens))
+
+    async def events():
+        yield "event: start\ndata: " + json.dumps({"text": text}) + "\n\n"
+        try:
+            async for token in iterate_in_threadpool(tokens):
+                if token:
+                    yield "data: " + json.dumps({"token": token}) + "\n\n"
+        except Exception as exc:
+            log.warning("stream endpoint failed: %s", exc)
+            yield "event: error\ndata: " + json.dumps({"error": str(exc)[:200]}) + "\n\n"
+            return
+        yield "event: done\ndata: " + json.dumps({"ok": True}) + "\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/db/stats")
+async def db_stats():
+    return await asyncio.to_thread(db.database_stats)
+
+
+@app.post("/api/db/integrity")
+async def db_integrity():
+    return await asyncio.to_thread(db.integrity_check)
+
+
+@app.post("/api/backup")
+async def create_backup():
+    path = await asyncio.to_thread(db.backup)
+    security.audit("database_backup", "medium", target=str(path), channel="ui")
+    return {"ok": True, "path": str(path)}
+
+
+@app.post("/api/pair/code")
+async def pairing_code(request: Request, device_name: str = "Phone"):
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Generate pairing codes on the JARVIS computer.")
+    data = security.create_pairing_code(device_name)
+    return {"ok": True, **data}
+
+
+@app.post("/api/pair")
+async def pairing_claim(request: Request, payload: Dict[str, Any]):
+    ip = _client_ip(request)
+    ok, retry = security.rate_limit(f"pair:{ip}", 10)
+    if not ok:
+        raise HTTPException(429, f"Try again in {retry} seconds.")
+    result = await asyncio.to_thread(
+        security.pair_device,
+        str(payload.get("code", "")),
+        str(payload.get("name", "Phone"))[:60],
+        ip,
+        request.headers.get("user-agent"),
+    )
+    if not result:
+        raise HTTPException(400, "That pairing code is wrong or expired.")
+    return {"ok": True, **result}
+
+
+@app.get("/api/devices")
+async def devices_view():
+    return {"devices": db.list_devices()}
+
+
+@app.post("/api/devices/{device_id}/revoke")
+async def device_revoke(device_id: int):
+    security.revoke(device_id)
+    return {"ok": True, "devices": db.list_devices()}
 
 
 @app.get("/system-stats")
@@ -297,6 +618,117 @@ async def add_task(req: TaskRequest):
 @app.get("/api/plans")
 async def plans(limit: int = 10):
     return {"plans": db.recent_plans(limit)}
+
+
+@app.post("/api/plans/{plan_id}/cancel")
+async def cancel_plan(plan_id: int):
+    if not autonomy.request_cancel(plan_id):
+        raise HTTPException(404, "Plan not found.")
+    return {"ok": True, "plan_id": plan_id}
+
+
+@app.post("/api/plans/{plan_id}/resume")
+async def resume_plan(plan_id: int):
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    reply, outcome = await autonomy.resume(plan_id, agent._run_action, agent._emit)
+    return {"message": reply, "outcome": outcome}
+
+
+@app.post("/api/plans/dag")
+async def run_dag(req: DagRequest):
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    prepared, error = autonomy.validate(req.steps)
+    if not prepared:
+        raise HTTPException(400, error)
+    if autonomy.needs_authorization(prepared) and not req.confirm:
+        raise HTTPException(409, "This plan needs explicit confirmation.")
+    reply, outcome = await autonomy.execute(req.goal, prepared, agent._run_action, agent._emit)
+    return {"message": reply, "outcome": outcome}
+
+
+# ---------------------------------------------------------------------------
+# memory / knowledge / jobs
+# ---------------------------------------------------------------------------
+@app.get("/api/memory")
+async def memory_view(layer: Optional[str] = None, limit: int = 100):
+    return {"stats": memory.stats(), "items": memory.list_memories(layer, limit)}
+
+
+@app.post("/api/memory")
+async def memory_add(req: MemoryRequest):
+    result = await asyncio.to_thread(
+        memory.remember, req.text, req.kind, req.layer, req.importance,
+        "ui", None, req.pinned,
+    )
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "Could not store that."))
+    return result
+
+
+@app.delete("/api/memory/{memory_id}")
+async def memory_delete(memory_id: int):
+    return memory.forget(memory_id)
+
+
+@app.get("/api/memory/export")
+async def memory_export():
+    return {"items": memory.export_memories()}
+
+
+@app.post("/api/memory/import")
+async def memory_import(items: List[Dict[str, Any]]):
+    return memory.import_memories(items)
+
+
+@app.get("/api/knowledge")
+async def knowledge_view():
+    return {"stats": knowledge.stats(), "documents": db.list_knowledge()}
+
+
+@app.post("/api/knowledge/ingest")
+async def knowledge_ingest(req: KnowledgeIngestRequest):
+    if req.text.strip():
+        result = await asyncio.to_thread(knowledge.ingest_text, req.title, req.text)
+    else:
+        paths = req.paths or cfg.KNOWLEDGE_DIRS
+        result = await asyncio.to_thread(knowledge.ingest, paths)
+    security.audit("knowledge_ingest", "medium", channel="ui",
+                   detail={"paths": req.paths or "default"})
+    return result
+
+
+@app.delete("/api/knowledge/{doc_id}")
+async def knowledge_delete(doc_id: int):
+    return knowledge.forget(doc_id)
+
+
+@app.post("/api/knowledge/ask")
+async def knowledge_ask(req: KnowledgeAskRequest):
+    return await asyncio.to_thread(knowledge.ask, req.question, req.limit)
+
+
+@app.get("/api/jobs")
+async def jobs_view(limit: int = 50):
+    return {"jobs": db.list_jobs(limit)}
+
+
+@app.post("/api/jobs")
+async def job_add(req: ScheduleJobRequest):
+    result = scheduler.schedule(req.goal, req.when, req.repeat_seconds or None)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error"))
+    security.audit("job_created", "medium", channel="ui",
+                   detail={"id": result["id"], "goal": req.goal})
+    return result
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+async def job_cancel(job_id: int):
+    if not db.cancel_job(job_id):
+        raise HTTPException(404, "Job not found or already finished.")
+    return {"ok": True, "job_id": job_id}
 
 
 @app.get("/api/mode")
@@ -467,6 +899,164 @@ async def phone_diagnose():
 @app.get("/api/updates")
 async def updates():
     return {"message": await asyncio.to_thread(updater.check_updates)}
+
+
+# ---------------------------------------------------------------------------
+# plugins / MCP
+# ---------------------------------------------------------------------------
+@app.get("/api/plugins")
+async def plugin_registry(refresh: bool = False):
+    if refresh:
+        plugins.discover(refresh=True)
+    return plugins.summary()
+
+
+@app.get("/api/mcp/servers")
+async def mcp_servers():
+    return mcp_client.status()
+
+
+@app.get("/api/mcp/tools")
+async def mcp_tools(server: str = ""):
+    return await asyncio.to_thread(mcp_client.list_tools, server or None)
+
+
+@app.post("/api/mcp/call")
+async def mcp_call(req: MCPCallRequest):
+    try:
+        result = await asyncio.to_thread(
+            mcp_client.call_tool, req.server, req.tool, req.arguments or {}
+        )
+    except mcp_client.MCPError as exc:
+        security.audit("mcp_call", "medium", "failed", target=f"{req.server}:{req.tool}",
+                       channel="http")
+        raise HTTPException(400, str(exc)) from exc
+    security.audit("mcp_call", "medium", "ok", target=f"{req.server}:{req.tool}",
+                   channel="http")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# workflows and productivity
+# ---------------------------------------------------------------------------
+@app.get("/api/workflows")
+async def workflow_list():
+    return {"workflows": db.list_workflows(), "recording": workflow.recording(),
+            "message": workflow.describe()}
+
+
+@app.delete("/api/workflows/{name}")
+async def workflow_delete(name: str):
+    return {"message": workflow.remove(name)}
+
+
+@app.post("/api/workflows/{name}/run")
+async def workflow_run(name: str):
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting")
+    return {"message": await agent.handle_command(f"run workflow {name}", source="ui")}
+
+
+@app.get("/api/habits")
+async def habit_list():
+    return db.habit_summary()
+
+
+@app.post("/api/habits")
+async def habit_add(req: HabitRequest):
+    return {"message": productivity.add_habit(req.name, req.cadence)}
+
+
+@app.post("/api/habits/log")
+async def habit_log(req: HabitRequest):
+    return {"message": productivity.log_habit(req.name)}
+
+
+@app.get("/api/focus")
+async def focus_status():
+    return {"message": productivity.focus_text(), "summary": db.focus_summary(7)}
+
+
+@app.post("/api/focus/start")
+async def focus_start(req: FocusStartRequest):
+    return {"message": productivity.start_focus(req.minutes, req.label)}
+
+
+@app.post("/api/focus/stop")
+async def focus_stop(completed: bool = True):
+    return {"message": productivity.stop_focus(completed)}
+
+
+@app.get("/api/reports/daily")
+async def report_daily():
+    return {"message": productivity.daily_report()}
+
+
+@app.get("/api/reports/weekly")
+async def report_weekly():
+    return {"message": productivity.weekly_report()}
+
+
+@app.post("/api/calendar/export")
+async def calendar_export(req: CalendarExportRequest):
+    message = await asyncio.to_thread(productivity.export_calendar, req.path)
+    security.audit("export_calendar", "low", target=req.path or "default", channel="http")
+    return {"message": message}
+
+
+@app.post("/api/calendar/import")
+async def calendar_import(req: CalendarImportRequest):
+    message = await asyncio.to_thread(productivity.import_calendar, req.source)
+    security.audit("import_calendar", "medium", target=req.source or "config",
+                   channel="http")
+    return {"message": message}
+
+
+@app.post("/api/email/triage")
+async def email_triage(limit: int = 10, account: str = ""):
+    return {"message": await asyncio.to_thread(email_skill.triage, limit, account or None)}
+
+
+@app.post("/api/email/search")
+async def email_search(req: EmailSearchRequest):
+    return {"message": await asyncio.to_thread(
+        email_skill.search_emails, req.query, 8, req.account
+    )}
+
+
+# ---------------------------------------------------------------------------
+# desktop vision and developer backups
+# ---------------------------------------------------------------------------
+@app.post("/api/vision/qr")
+async def vision_qr(source: str = "screen"):
+    return {"message": await asyncio.to_thread(vision_extra.scan_qr, source)}
+
+
+@app.post("/api/vision/faces")
+async def vision_faces(source: str = "camera"):
+    return {"message": await asyncio.to_thread(vision_extra.detect_faces, source)}
+
+
+@app.post("/api/vision/presence")
+async def vision_presence(source: str = "camera"):
+    return {"message": await asyncio.to_thread(vision_extra.presence_check, source)}
+
+
+@app.post("/api/vision/face-model")
+async def vision_face_model():
+    return {"message": await asyncio.to_thread(vision_extra.download_face_model)}
+
+
+@app.get("/api/dev/backups")
+async def dev_backups():
+    return {"message": devtools.list_backups()}
+
+
+@app.post("/api/dev/backup")
+async def dev_backup(req: DevBackupRequest):
+    message = await asyncio.to_thread(devtools.backup_project, req.root, req.label)
+    security.audit("backup_project", "low", target=req.root, channel="http")
+    return {"message": message}
 
 
 @app.get("/")

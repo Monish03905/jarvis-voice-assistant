@@ -128,25 +128,35 @@ def _snippet(message: email.message.Message, limit: int = 180) -> str:
     return ""
 
 
-def _fetch_inbox(account: dict, limit: int) -> list[dict]:
+def _fetch_inbox(account: dict, limit: int, unread_only: bool = False,
+                 query: str = "") -> list[dict]:
     client = _imap(account)
     try:
         client.select("INBOX", readonly=True)
-        status, data = client.search(None, "ALL")
+        if query:
+            safe = re.sub(r'["\\]', " ", query)[:200]
+            status, data = client.search(None, "TEXT", f'"{safe}"')
+        elif unread_only:
+            status, data = client.search(None, "UNSEEN")
+        else:
+            status, data = client.search(None, "ALL")
         if status != "OK" or not data or not data[0]:
             return []
         ids = data[0].split()[-max(1, min(limit, 15)):][::-1]
         rows = []
         for msg_id in ids:
-            status, payload = client.fetch(msg_id, "(RFC822)")
-            if status != "OK" or not payload:
+            status, payload = client.fetch(msg_id, "(FLAGS RFC822)")
+            if status != "OK" or not payload or not isinstance(payload[0], tuple):
                 continue
+            header = payload[0][0].decode("utf-8", "replace") if isinstance(payload[0][0], bytes) else ""
             message = email.message_from_bytes(payload[0][1])
             rows.append(
                 {
                     "sender": _decode(message.get("From", "")),
                     "subject": _decode(message.get("Subject", "(no subject)")),
                     "snippet": _snippet(message),
+                    "date": _decode(message.get("Date", "")),
+                    "unread": "\\Seen" not in header,
                 }
             )
         return rows
@@ -255,6 +265,89 @@ def email_summary(limit: int = 8) -> str:
         ]
         blocks.append(f"[{acc['label']}] " + "\n".join(lines))
     return "\n".join(blocks)
+
+
+_URGENT = re.compile(
+    r"urgent|action required|deadline|invoice|payment|due|interview|exam|"
+    r"assignment|meeting|security alert|verify",
+    re.IGNORECASE,
+)
+_LOW = re.compile(r"newsletter|no-?reply|unsubscribe|promotion|digest|notification", re.IGNORECASE)
+
+
+def triage(limit: int = 10, account: Optional[str] = None) -> str:
+    """Rank recent mail by likely importance, without opening links."""
+    if account:
+        targets = [resolve_account(account)]
+    else:
+        targets = [acc for acc in _accounts().values() if acc["configured"]]
+    targets = [acc for acc in targets if acc and acc["configured"]]
+    if not targets:
+        return _unconfigured_hint(account)
+    contacts = {contact["name"].lower() for contact in _db_contacts()}
+    scored = []
+    for acc in targets:
+        try:
+            rows = _fetch_inbox(acc, max(limit, 15))
+        except Exception as exc:
+            log.warning("triage via %s failed: %s", acc["label"], exc)
+            continue
+        for row in rows:
+            score = 2 if row.get("unread") else 0
+            if _URGENT.search(f"{row['subject']} {row['snippet']}"):
+                score += 3
+            if _LOW.search(f"{row['sender']} {row['subject']}"):
+                score -= 2
+            sender = row["sender"].lower()
+            if any(name and name in sender for name in contacts):
+                score += 1
+            scored.append((score, acc["label"], row))
+    if not scored:
+        return "I could not find recent mail to triage, Sir."
+    scored.sort(key=lambda item: item[0], reverse=True)
+    lines = ["Top mail by importance:"]
+    for score, label, row in scored[:limit]:
+        tag = "urgent" if score >= 5 else "important" if score >= 3 else "routine"
+        unread = "unread" if row.get("unread") else "read"
+        lines.append(f"- [{tag}/{unread}] {row['subject']} - {row['sender']} ({label})")
+    lines.append("Open the inbox before acting on anything that looks suspicious.")
+    return "\n".join(lines)
+
+
+def _db_contacts() -> list[dict]:
+    try:
+        import backend.db as db
+
+        return db.list_contacts()
+    except Exception:
+        return []
+
+
+def search_emails(query: str, limit: int = 8, account: Optional[str] = None) -> str:
+    query = (query or "").strip()
+    if not query:
+        return "What should I search for in your mail, Sir?"
+    if account:
+        targets = [resolve_account(account)]
+    else:
+        targets = [acc for acc in _accounts().values() if acc["configured"]]
+    targets = [acc for acc in targets if acc and acc["configured"]]
+    if not targets:
+        return _unconfigured_hint(account)
+    blocks = []
+    for acc in targets:
+        try:
+            rows = _fetch_inbox(acc, limit, query=query)
+        except Exception as exc:
+            blocks.append(f"{acc['label']}: {exc}")
+            continue
+        if rows:
+            blocks.append(
+                f"[{acc['label']}] " + " | ".join(
+                    f"{row['subject']} from {row['sender']}" for row in rows
+                )
+            )
+    return "Mail search results: " + ("; ".join(blocks) if blocks else "nothing found.")
 
 
 def accounts_summary() -> str:

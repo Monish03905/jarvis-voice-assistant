@@ -8,6 +8,7 @@ fall back to simply opening the URL in the default browser.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -459,6 +460,49 @@ def send_instagram(contact: str, message: str) -> str:
 # ---------------------------------------------------------------------------
 # login / diagnostics
 # ---------------------------------------------------------------------------
+def read_current_page(limit: int = 3000) -> str:
+    """Extract visible text from the active automated tab."""
+    try:
+        page = driver()
+        title = page.title or ""
+        url = page.current_url or ""
+        text = page.execute_script(
+            "return document.body ? document.body.innerText : ''"
+        ) or ""
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+        return f"{title}\n{url}\n\n{text[:max(200, limit)]}"
+    except Exception as exc:
+        return f"I could not read the page, Sir. {exc}"
+
+
+def list_tabs() -> str:
+    try:
+        page = driver()
+        handles = page.window_handles
+        current = page.current_window_handle
+        lines = []
+        for index, handle in enumerate(handles, start=1):
+            page.switch_to.window(handle)
+            mark = "*" if handle == current else " "
+            lines.append(f"{mark}{index}. {page.title} - {page.current_url}")
+        page.switch_to.window(current)
+        return "Tabs:\n" + "\n".join(lines)
+    except Exception as exc:
+        return f"I could not list the tabs, Sir. {exc}"
+
+
+def switch_tab(index: int) -> str:
+    try:
+        page = driver()
+        handles = page.window_handles
+        if not 1 <= index <= len(handles):
+            return f"There is no tab {index}, Sir."
+        page.switch_to.window(handles[index - 1])
+        return f"Switched to {page.title}."
+    except Exception as exc:
+        return f"I could not switch tabs, Sir. {exc}"
+
+
 def login_status() -> dict:
     """Quick, non-blocking-ish check used by the HUD."""
     status = {"chrome": False, "whatsapp": "unknown", "instagram": "unknown"}

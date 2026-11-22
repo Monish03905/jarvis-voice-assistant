@@ -1,0 +1,153 @@
+# JARVIS Development Roadmap
+
+Status of the JARVIS 2.0 upgrade specification (20 sections) as of **2026-11-22**.
+Version: **3.1.0**. Every item marked done has working code plus tests or a
+verified manual pass; anything waiting on user-side credentials is called out.
+
+Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not started
+
+---
+
+## Phase 0 — Stabilization and capability registry
+
+- [x] Audit of the legacy project; broken modules fixed or replaced
+- [x] Capability registry with per-feature status (`ready`, `needs_dependency`, `needs_setup`, `planned`) — 60+ entries in `backend/capabilities.py`
+- [x] SQLite schema migrations, WAL mode, FTS indexes (`backend/db.py`)
+- [x] Deterministic start path: `start.py` (port, browser, voice flags) serving `frontend/build`
+- [x] `/healthz`, `/readyz`, `/api/status`, `/api/capabilities`
+
+## Phase 1 — Security and permissions
+
+- [x] Owner voiceprint enrollment and lock (Resemblyzer, threshold configurable)
+- [x] Confirmation dialog for destructive / external actions (WS `confirm` event + HUD modal)
+- [x] Optional numeric second factor with TTL, anti-replay window and expiry audit
+- [x] Audit log for every privileged action (`audit_events`, `/api/audit`)
+- [x] Rate limiting, loopback trust, paired-device tokens for remote access
+- [x] Emergency stop / privacy mode kill switches
+- [x] `ALLOW_SHELL=false` by default; allowlisted commands only
+- [x] Confirmation TTL and second-factor TTL configurable; timeouts audited
+
+## Phase 2 — Voice 2.0
+
+- [x] Wake word ("Hey Jarvis") + VAD gate
+- [x] Speaker verification on every wake and command
+- [x] Barge-in aware microphone loop; state machine broadcast to HUD
+- [x] Voice diagnostics endpoint (`/api/voice/diagnostics`), profile management
+- [x] TTS via edge-tts with local fallback
+
+## Phase 3 — Brain router and model reliability
+
+- [x] Router across Ollama (local default) and cloud providers with health tracking
+- [x] Circuit breaker, retry/backoff, latency metrics (`/api/model/metrics`, `/api/model/health`)
+- [x] Context compression and intent validation/repair (`validate_intent`)
+- [x] SSE streaming chat (`/api/chat/stream`)
+- [x] Offline benchmark endpoint (`/api/model/benchmark`)
+
+## Phase 4 — Computer and developer automation
+
+- [x] App launch/close, window focus, volume/brightness, power controls
+- [x] File operations with recycle bin, search, archive
+- [x] Project scaffolding, git helpers, test runners (`backend/skills/devtools.py`)
+- [x] Backup before edit and rollback for project actions (`/api/dev/backups`, restore with audit)
+- [x] Workflow recording and replay (`/api/workflows`)
+
+## Phase 5 — Vision
+
+- [x] Screen capture + OCR text extraction (`/api/vision/*`)
+- [x] Camera frame analysis, QR/barcode decoding
+- [x] Face detection model auto-download and presence baseline checks (`vision_extra`)
+
+## Phase 6 — Autonomous execution
+
+- [x] DAG-based plan executor with dependency edges, retries and cancellation (`/api/plans/dag`)
+- [x] Plan persistence, resume, step events streamed to the HUD
+- [x] Cron-like scheduler with repeat jobs (`/api/jobs`, `backend/scheduler.py`)
+
+## Phase 7 — Memory and RAG
+
+- [x] Layered memory (working / long-term / preferences) with importance and pinning
+- [x] Secret blocking and expiry (`/api/memory`, export/import)
+- [x] Document ingestion + FTS hybrid search and grounded answers (`/api/knowledge`, `/api/knowledge/ask`)
+
+## Phase 8 — Productivity
+
+- [x] Tasks, agenda, reminders, ICS calendar import (`/api/agenda`, `/api/tasks`)
+- [x] Email intelligence: multi-account IMAP/SMTP, summaries, contact import
+- [x] Habits, focus sessions, daily/weekly reports (`/api/habits`, `/api/focus`, `/api/reports/daily`)
+- [x] Budget ledger and advisor (`/api/money`)
+
+## Phase 9 — Browser and research
+
+- [x] Chrome automation for YouTube, WhatsApp Web, Instagram
+- [x] Deep research pipeline with citation-aware summaries (`/api/research`)
+- [x] Web content treated as untrusted input
+
+## Phase 10 — Hardware
+
+- [x] CPU/GPU/RAM/disk/battery/thermal telemetry (`/system-stats`, `/api/vitals`)
+- [x] GPU stats via nvidia-smi, disk health, network counters
+- [x] Privileged power actions behind confirmation
+
+## Phase 11 — Home Assistant
+
+- [~] Entity listing and service calls (`/api/home`) — set `HASS_URL` / `HASS_TOKEN`
+- [ ] Device-specific dashboards (optional future work)
+
+## Phase 12 — Notifications and presence (merged into 13)
+
+- [x] HUD toasts, WS event bus, PWA notifications
+
+## Phase 13 — Cinematic HUD 2.0
+
+- [x] Arc reactor core, waveform, scanline backdrop, responsive layout
+- [x] Mode bar (normal/developer/research/system/vision/security/autonomous)
+- [x] Ops Drawer: Systems, Security, Memory, Knowledge, Jobs, Automation, Links
+- [x] Authorization modal with risk chip, countdown, optional numeric code
+- [x] Live transcript, execution plan view, mail/ledger/agenda panels
+- [x] Mobile-friendly layout
+
+## Phase 14 — Plugins and MCP
+
+- [x] Local plugin loader with manifest validation and permission checks (`/api/plugins`)
+- [x] MCP client (stdio + HTTP/SSE) with per-server tool discovery (`/api/mcp/*`)
+
+## Phase 15 — Mobile PWA and pairing
+
+- [x] Installable PWA (manifest + service worker), responsive HUD
+- [x] Pairing code flow, device tokens, revocation (`/api/pair`, `/api/devices`)
+
+## Phase 16 — Proactive suggestions
+
+- [x] Contextual suggestions from agenda, vitals and news
+- [x] Briefing command ("good morning") composing agenda + news + health
+
+## Phase 17 — Production readiness
+
+- [x] Structured, rotating file logging (`logs/jarvis.log`, `LOG_JSON=1` for JSON lines)
+- [x] `/api/diagnostics` (secret-free) and `python tools/diagnose.py` zip bundles
+- [x] One-command Windows installer (`install.ps1`)
+- [x] CI: Windows backend tests, Linux compile check, frontend build (`.github/workflows/ci.yml`)
+- [x] Version constant (`config.VERSION`) surfaced in status/health
+- [x] Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`, this roadmap
+- [x] 100 offline unit tests (`python -m unittest discover -s tests`)
+
+---
+
+## User-side setup still pending
+
+These are environmental, not code gaps:
+
+- [~] Enroll owner voiceprint (HUD → "Enroll my voice" or `/api/voice/enroll`)
+- [~] Link mail accounts: `python tools/link_email.py` (or `MAIL_<LABEL>_*` in `.env`)
+- [~] Optional: `python tools/collect_keys.py` for cloud brain keys
+- [~] Optional: Home Assistant `HASS_URL` / `HASS_TOKEN`
+- [~] Optional: `MCP_SERVERS` for external tool servers
+- [~] One-time WhatsApp Web QR scan, Phone Link sign-in
+
+## Known limitations
+
+- Windows-first: hardware, window and Phone Link skills require Windows; the
+  server core runs elsewhere but those capabilities report `needs_dependency`.
+- Voiceprint verification is convenience-grade authentication, not a
+  cryptographic guarantee; destructive actions still require confirmation.
+- WhatsApp/Instagram automation depends on their current web UIs.

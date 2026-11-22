@@ -61,6 +61,29 @@ def _ensure_wake_assets() -> None:
 SAMPLE_RATE = 16000
 BLOCK = 1280  # 80 ms at 16 kHz - openWakeWord's expected chunk
 
+_PROFILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,24}")
+
+
+def preprocess(audio: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Mono float audio with DC removal, pre-emphasis and a light noise gate."""
+    x = np.asarray(audio, dtype=np.float32).flatten()
+    if x.size == 0:
+        return x
+    if np.max(np.abs(x)) > 1.5:
+        x = x / 32768.0
+    x = x - float(np.mean(x))
+    if not cfg.NOISE_SUPPRESSION:
+        return x.astype(np.float32)
+    # Pre-emphasis lifts speech over low-frequency rumbles without a scipy dependency.
+    x = np.concatenate((x[:1], x[1:] - 0.97 * x[:-1])).astype(np.float32)
+    frame = max(1, int(sr * 0.02))
+    padded = np.pad(x, (0, (-x.size) % frame))
+    frames = padded.reshape(-1, frame)
+    rms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-9)
+    floor = max(0.003, float(np.percentile(rms, 20)) * 1.6)
+    gain = np.clip((rms - floor) / (floor + 1e-9), 0.0, 1.0)
+    return (frames * gain[:, None]).flatten()[:x.size].astype(np.float32)
+
 
 # ---------------------------------------------------------------------------
 # Speaker verification
@@ -70,8 +93,10 @@ class SpeakerVerifier:
 
     def __init__(self) -> None:
         self.path = Path(cfg.VOICEPRINT_PATH)
+        self.profiles_dir = Path(cfg.VOICE_PROFILES_DIR)
         self._encoder = None
         self._mode = "none"
+        self._profiles: dict[str, np.ndarray] = {}
         self._print: Optional[np.ndarray] = None
         self._init_backend()
         self._load()
@@ -127,25 +152,43 @@ class SpeakerVerifier:
     def _load(self) -> None:
         if self.path.exists():
             try:
-                self._print = np.load(self.path)
-                log.info("Voiceprint loaded (%s)", self._mode)
+                vector = np.load(self.path)
+                norm = np.linalg.norm(vector)
+                if norm:
+                    self._profiles["owner"] = vector / norm
             except Exception as exc:
                 log.warning("Could not load voiceprint: %s", exc)
+        if self.profiles_dir.exists():
+            for file in sorted(self.profiles_dir.glob("*.npy")):
+                if file.stem in self._profiles:
+                    continue
+                try:
+                    vector = np.load(file)
+                    norm = np.linalg.norm(vector)
+                    if norm:
+                        self._profiles[file.stem] = vector / norm
+                except Exception as exc:
+                    log.warning("Could not load voice profile %s: %s", file.name, exc)
+        if self._profiles:
+            self._print = self._profiles.get("owner") or next(iter(self._profiles.values()))
+            log.info("Voiceprints loaded: %s (%s)", ", ".join(sorted(self._profiles)), self._mode)
 
     # ------------------------------------------------------------------ API
     @property
     def enrolled(self) -> bool:
-        return self._print is not None
+        return bool(self._profiles)
 
     @property
     def mode(self) -> str:
         return self._mode
 
-    def enroll(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[bool, float]:
+    def profiles(self) -> list[str]:
+        return sorted(self._profiles, key=lambda name: (name != "owner", name))
+
+    def enroll(self, audio: np.ndarray, sr: int = SAMPLE_RATE,
+               name: str = "owner") -> tuple[bool, float]:
         """Build a voiceprint from several windows of the same recording."""
-        audio = np.asarray(audio, dtype=np.float32).flatten()
-        if np.max(np.abs(audio)) > 1.5:
-            audio = audio / 32768.0
+        audio = preprocess(audio, sr)
         if audio.size < sr * 3:
             return False, 0.0
         window = sr * 2
@@ -158,8 +201,14 @@ class SpeakerVerifier:
             return False, 0.0
         mean = np.mean(vectors, axis=0)
         mean /= np.linalg.norm(mean) or 1.0
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(self.path, mean)
+        name = name if _PROFILE_NAME.fullmatch(name or "") else "owner"
+        if name == "owner":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(self.path, mean)
+        else:
+            self.profiles_dir.mkdir(parents=True, exist_ok=True)
+            np.save(self.profiles_dir / f"{name}.npy", mean)
+        self._profiles[name] = mean
         self._print = mean
         spread = float(np.mean([np.dot(v, mean) for v in vectors]))
         return True, spread
@@ -167,20 +216,33 @@ class SpeakerVerifier:
     def verify(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[bool, float]:
         if not cfg.VOICE_LOCK_ENABLED:
             return True, 1.0
-        if self._print is None:
+        if not self._profiles:
             return False, 0.0
-        vec = self._embed(audio, sr)
+        vec = self._embed(preprocess(audio, sr), sr)
         if vec is None:
             return False, 0.0
-        score = float(np.dot(vec, self._print))
+        score = max(float(np.dot(vec, vector)) for vector in self._profiles.values())
         threshold = cfg.VOICE_MATCH_THRESHOLD
         if self._mode == "spectral":
             threshold = max(threshold, 0.88)
         return score >= threshold, round(score, 3)
 
+    def remove(self, name: str) -> bool:
+        if name not in self._profiles:
+            return False
+        self._profiles.pop(name, None)
+        if name == "owner":
+            self.path.unlink(missing_ok=True)
+        (self.profiles_dir / f"{name}.npy").unlink(missing_ok=True)
+        self._print = self._profiles.get("owner") or next(iter(self._profiles.values()), None)
+        return True
+
     def clear(self) -> None:
-        if self.path.exists():
-            self.path.unlink()
+        self.path.unlink(missing_ok=True)
+        if self.profiles_dir.exists():
+            for file in self.profiles_dir.glob("*.npy"):
+                file.unlink(missing_ok=True)
+        self._profiles.clear()
         self._print = None
 
 
@@ -192,6 +254,20 @@ class Transcriber:
         self._model = None
         self._lock = threading.Lock()
         self._failed = False
+        self.last_confidence = 0.0
+        self.last_language = ""
+        self.last_duration = 0.0
+
+    @staticmethod
+    def _language() -> Optional[str]:
+        value = (cfg.STT_LANGUAGE or "auto").strip()
+        if value.lower() in {"", "auto", "detect"}:
+            return None
+        return "en" if value.lower().startswith("en") else value
+
+    @property
+    def ready(self) -> bool:
+        return self._model is not None
 
     def _ensure(self):
         if self._model is not None or self._failed:
@@ -218,28 +294,54 @@ class Transcriber:
     def warm(self) -> None:
         threading.Thread(target=self._ensure, daemon=True).start()
 
-    def transcribe(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> str:
-        audio = np.asarray(audio, dtype=np.float32).flatten()
-        if np.max(np.abs(audio)) > 1.5:
-            audio = audio / 32768.0
+    def transcribe_details(self, audio: np.ndarray,
+                           sr: int = SAMPLE_RATE) -> dict:
+        audio = preprocess(audio, sr)
         if audio.size < sr * 0.25:
-            return ""
+            return {"text": "", "confidence": 0.0, "language": "", "duration": 0.0}
         model = self._ensure()
         if model is None:
-            return ""
+            return {"text": "", "confidence": 0.0, "language": "", "duration": 0.0}
         try:
             segments, info = model.transcribe(
                 audio,
-                language="en",
+                language=self._language(),
+                initial_prompt=cfg.STT_INITIAL_PROMPT or None,
                 beam_size=1,
                 vad_filter=True,
+                vad_parameters={
+                    "threshold": max(0.2, min(0.8, 0.5 + (cfg.VAD_AGGRESSIVENESS - 2) * 0.1)),
+                    "min_silence_duration_ms": cfg.VAD_SILENCE_MS,
+                },
                 condition_on_previous_text=False,
             )
-            text = " ".join(seg.text for seg in segments).strip()
-            return re.sub(r"\s+", " ", text)
+            parts = []
+            logprobs = []
+            for seg in segments:
+                parts.append(seg.text)
+                if seg.avg_logprob is not None:
+                    logprobs.append(float(seg.avg_logprob))
+            text = re.sub(r"\s+", " ", " ".join(parts)).strip()
+            confidence = float(np.exp(np.mean(logprobs))) if logprobs else 0.0
+            self.last_confidence = round(confidence, 3)
+            self.last_language = getattr(info, "language", "") or ""
+            self.last_duration = float(getattr(info, "duration", 0.0) or 0.0)
+            return {
+                "text": text,
+                "confidence": round(confidence, 3),
+                "language": self.last_language,
+                "duration": self.last_duration,
+            }
         except Exception as exc:
             log.warning("transcription failed: %s", exc)
+            return {"text": "", "confidence": 0.0, "language": "", "duration": 0.0}
+
+    def transcribe(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> str:
+        details = self.transcribe_details(audio, sr)
+        if details["confidence"] and details["confidence"] < cfg.STT_MIN_CONFIDENCE:
+            log.info("Discarding low-confidence transcript (%.2f)", details["confidence"])
             return ""
+        return details["text"]
 
 
 # ---------------------------------------------------------------------------
@@ -249,12 +351,40 @@ class Speaker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._speaking = threading.Event()
+        self._interrupted = threading.Event()
+        self._started_at = 0.0
+        self._proc = None
         self._pyttsx3 = None
         self._sentence = re.compile(r"[^.!?]+[.!?]?")
 
     @property
     def busy(self) -> bool:
         return self._speaking.is_set()
+
+    @property
+    def busy_for(self) -> float:
+        return time.time() - self._started_at if self._speaking.is_set() else 0.0
+
+    def stop(self) -> None:
+        """Interrupt playback for barge-in or emergency stop."""
+        self._interrupted.set()
+        try:
+            import sounddevice as sd  # type: ignore
+
+            sd.stop()
+        except Exception:
+            pass
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if self._pyttsx3 is not None:
+            try:
+                self._pyttsx3.stop()
+            except Exception:
+                pass
 
     def _chunks(self, text: str) -> list[str]:
         parts = [p.strip() for p in self._sentence.findall(text or "") if p.strip()]
@@ -265,10 +395,14 @@ class Speaker:
         if not text:
             return
         with self._lock:
+            self._interrupted.clear()
             self._speaking.set()
+            self._started_at = time.time()
             try:
                 for chunk in self._chunks(text):
-                    if not self._speak_chunk(chunk):
+                    if self._interrupted.is_set():
+                        break
+                    if not self._speak_chunk(chunk) and not self._interrupted.is_set():
                         self._pyttsx3_speak(chunk)
             except Exception as exc:
                 log.warning("TTS failed: %s", exc)
@@ -278,6 +412,7 @@ class Speaker:
                     pass
             finally:
                 self._speaking.clear()
+                self._started_at = 0.0
 
     def _speak_chunk(self, text: str) -> bool:
         if cfg.TTS_ENGINE in {"off", "none", "mute"}:
@@ -354,8 +489,9 @@ class Speaker:
             log.debug("elevenlabs failed: %s", exc)
             return False
 
-    @staticmethod
-    def _play_file(path: Path) -> bool:
+    def _play_file(self, path: Path) -> bool:
+        if self._interrupted.is_set():
+            return True
         try:
             import miniaudio  # type: ignore
             import sounddevice as sd  # type: ignore
@@ -370,12 +506,15 @@ class Speaker:
             pass
         # ffplay is present on most machines that already have ffmpeg
         try:
-            ffplay = subprocess.run(
+            self._proc = subprocess.Popen(
                 ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", str(path)],
-                timeout=120,
             )
-            return ffplay.returncode == 0
+            self._proc.wait(timeout=120)
+            code = self._proc.returncode
+            self._proc = None
+            return code == 0 or self._interrupted.is_set()
         except Exception:
+            self._proc = None
             return False
 
     def _pyttsx3_speak(self, text: str) -> None:
@@ -486,17 +625,64 @@ class VoiceEngine:
 
     @property
     def enrolled(self) -> bool:
-        return self._verifier.enrolled if self._verifier else Path(cfg.VOICEPRINT_PATH).exists()
+        if self._verifier is not None:
+            return self._verifier.enrolled
+        if Path(cfg.VOICEPRINT_PATH).exists():
+            return True
+        return any(Path(cfg.VOICE_PROFILES_DIR).glob("*.npy"))
 
     @property
     def mode(self) -> str:
         return self._verifier.mode if self._verifier else "loading"
+
+    def profiles(self) -> list[str]:
+        if self._verifier is not None:
+            return self._verifier.profiles()
+        names = {path.stem for path in Path(cfg.VOICE_PROFILES_DIR).glob("*.npy")}
+        if Path(cfg.VOICEPRINT_PATH).exists():
+            names.add("owner")
+        return sorted(names, key=lambda name: (name != "owner", name))
+
+    def remove_profile(self, name: str) -> bool:
+        if self._verifier is not None:
+            return self._verifier.remove(name)
+        if name == "owner":
+            Path(cfg.VOICEPRINT_PATH).unlink(missing_ok=True)
+        target = Path(cfg.VOICE_PROFILES_DIR) / f"{name}.npy"
+        existed = target.exists()
+        target.unlink(missing_ok=True)
+        return existed or name == "owner"
 
     def forget_voiceprint(self) -> None:
         if self._verifier is not None:
             self._verifier.clear()
         else:
             Path(cfg.VOICEPRINT_PATH).unlink(missing_ok=True)
+            for file in Path(cfg.VOICE_PROFILES_DIR).glob("*.npy"):
+                file.unlink(missing_ok=True)
+
+    def diagnostics(self) -> dict:
+        return {
+            "enrolled": self.enrolled,
+            "profiles": self.profiles(),
+            "verifier_mode": self.mode,
+            "stt_ready": self.transcriber.ready,
+            "stt_model": cfg.STT_MODEL,
+            "stt_language": cfg.STT_LANGUAGE,
+            "last_confidence": self.transcriber.last_confidence,
+            "last_language": self.transcriber.last_language,
+            "wake_engine": "openwakeword" if self._oww is not None else cfg.WAKE_ENGINE,
+            "wake_threshold": cfg.WAKE_THRESHOLD,
+            "vad": {"engine": cfg.VAD_ENGINE, "aggressiveness": cfg.VAD_AGGRESSIVENESS,
+                    "silence_ms": cfg.VAD_SILENCE_MS},
+            "noise_suppression": cfg.NOISE_SUPPRESSION,
+            "echo_cancellation": cfg.ECHO_CANCELLATION,
+            "echo_guard_ms": cfg.ECHO_GUARD_MS,
+            "barge_in": cfg.BARGE_IN_ENABLED,
+            "speaking": self.speaker.busy,
+            "microphones": list_microphones(),
+            "running": self.running,
+        }
 
     # ------------------------------------------------------------------ state
     @property
@@ -506,7 +692,8 @@ class VoiceEngine:
     def stop(self) -> None:
         self._stop.set()
 
-    def enroll(self, seconds: int | None = None) -> tuple[bool, float, str]:
+    def enroll(self, seconds: int | None = None,
+               name: str = "owner") -> tuple[bool, float, str]:
         seconds = seconds or cfg.VOICE_ENROLL_SECONDS
         self.speaker.speak(
             "Please read this sentence aloud: The quick brown fox jumps over the lazy dog, "
@@ -514,7 +701,7 @@ class VoiceEngine:
         )
         time.sleep(0.4)
         audio = record_command(max_seconds=seconds, silence=1.2, min_seconds=seconds * 0.5)
-        ok, score = self.verifier.enroll(audio.astype(np.float32) / 32768.0)
+        ok, score = self.verifier.enroll(audio, name=name)
         if ok:
             self.speaker.speak("Voice profile saved. I will only take orders from you now.")
         else:
@@ -525,7 +712,7 @@ class VoiceEngine:
         self.speaker.speak("Say a few words so I can check your voice.")
         time.sleep(0.3)
         audio = record_command(max_seconds=6, silence=0.8, min_seconds=1.0)
-        return self.verifier.verify(audio.astype(np.float32) / 32768.0)
+        return self.verifier.verify(audio)
 
     # ------------------------------------------------------------- wake model
     def _load_oww(self):
@@ -545,93 +732,116 @@ class VoiceEngine:
     # ------------------------------------------------------------------- loop
     def run_loop(self, on_command: Callable[[str, bool, float], None],
                  on_state: Optional[Callable[[str], None]] = None) -> None:
-        """Blocking loop; start it in a daemon thread."""
+        """Blocking loop; start it in a daemon thread. Recovers from mic failures."""
         self._stop.clear()
         self._state_cb = on_state
         _ = self.verifier  # load the voiceprint model in this worker thread
         self.transcriber.warm()
         wake_model = self._load_oww()
-        if wake_model is None:
-            self._whisper_loop(on_command)
-            return
-
-        self._emit("LISTENING")
-        buffer: list[np.ndarray] = []
-        triggered = False
-        speech_started = False
-        silence = 0.0
-        elapsed = 0.0
-        noise = []
-        floor = 180.0
-
         try:
-            with _open_input() as stream:
-                # calibrate background noise while waking up
-                for _ in range(8):
-                    data, _ = stream.read(BLOCK)
-                    noise.append(float(np.sqrt(np.mean(data.astype(np.float32) ** 2))))
-                floor = max(150.0, float(np.mean(noise)) * 2.0)
-
-                while not self._stop.is_set():
-                    data, _ = stream.read(BLOCK)
-                    pcm = data.flatten()
-
-                    if not triggered:
-                        if self.speaker.busy:
-                            time.sleep(0.01)
-                            continue
-                        try:
-                            scores = wake_model.predict(pcm)
-                            score = float(max(scores.values())) if scores else 0.0
-                        except Exception:
-                            score = 0.0
-                        if score >= cfg.WAKE_THRESHOLD:
-                            log.info("Wake word detected (%.2f)", score)
-                            triggered = True
-                            buffer = []
-                            speech_started = False
-                            silence = 0.0
-                            elapsed = 0.0
-                            try:
-                                wake_model.reset()
-                            except Exception:
-                                pass
-                            self._emit("HEARD")
-                            self.speaker.speak("Yes?")
-                            self._emit("LISTENING")
-                        continue
-
-                    buffer.append(pcm.copy())
-                    elapsed += BLOCK / SAMPLE_RATE
-                    rms = float(np.sqrt(np.mean(pcm.astype(np.float32) ** 2)))
-                    if rms > floor:
-                        speech_started = True
-                        silence = 0.0
-                    elif speech_started:
-                        silence += BLOCK / SAMPLE_RATE
-
-                    done = (speech_started and silence >= 0.9 and elapsed > 0.6) or elapsed > 12
-                    if not done:
-                        continue
-
-                    triggered = False
-                    audio = np.concatenate(buffer).astype(np.float32) / 32768.0
-                    self._emit("PROCESSING")
-                    text = self.transcriber.transcribe(audio)
-                    if text:
-                        ok, score = self.verifier.verify(audio)
-                        self._emit("VERIFYING")
-                        on_command(text, ok, score)
-                    self._emit("LISTENING")
-        except Exception as exc:
-            log.exception("Voice loop crashed: %s", exc)
-            self._emit("ERROR")
+            while not self._stop.is_set():
+                try:
+                    if wake_model is None:
+                        self._whisper_loop(on_command)
+                    else:
+                        self._stream_loop(wake_model, on_command)
+                except Exception as exc:
+                    log.exception("Voice loop crashed: %s", exc)
+                    self._emit("ERROR")
+                    if self._stop.wait(max(1, cfg.MIC_RETRY_SECONDS)):
+                        break
+                    self._emit("RECONNECTING")
         finally:
             try:
                 if self._oww is not None:
                     self._oww.reset()
             except Exception:
                 pass
+
+    def _stream_loop(self, wake_model, on_command) -> None:
+        self._emit("LISTENING")
+        buffer: list[np.ndarray] = []
+        triggered = False
+        speech_started = False
+        silence = 0.0
+        elapsed = 0.0
+        guard_until = 0.0
+        was_busy = False
+
+        with _open_input() as stream:
+            noise = []
+            for _ in range(8):
+                data, _ = stream.read(BLOCK)
+                noise.append(float(np.sqrt(np.mean(data.astype(np.float32) ** 2))))
+            floor = max(150.0, float(np.mean(noise)) * 2.0)
+
+            while not self._stop.is_set():
+                data, _ = stream.read(BLOCK)
+                pcm = data.flatten()
+                busy = self.speaker.busy
+
+                if busy:
+                    if not cfg.BARGE_IN_ENABLED or self.speaker.busy_for * 1000 < cfg.ECHO_GUARD_MS:
+                        was_busy = True
+                        continue
+                elif was_busy:
+                    was_busy = False
+                    guard_until = time.time() + cfg.ECHO_GUARD_MS / 1000
+                if time.time() < guard_until:
+                    continue
+
+                if not triggered:
+                    try:
+                        scores = wake_model.predict(pcm)
+                        score = float(max(scores.values())) if scores else 0.0
+                    except Exception:
+                        score = 0.0
+                    threshold = cfg.WAKE_THRESHOLD + (0.2 if busy else 0.0)
+                    if score < threshold:
+                        continue
+                    if busy:
+                        self.speaker.stop()
+                    log.info("Wake word detected (%.2f)", score)
+                    triggered = True
+                    buffer = []
+                    speech_started = False
+                    silence = 0.0
+                    elapsed = 0.0
+                    try:
+                        wake_model.reset()
+                    except Exception:
+                        pass
+                    self._emit("HEARD")
+                    self.speaker.speak("Yes?")
+                    guard_until = time.time() + cfg.ECHO_GUARD_MS / 1000
+                    self._emit("LISTENING")
+                    continue
+
+                buffer.append(pcm.copy())
+                elapsed += BLOCK / SAMPLE_RATE
+                rms = float(np.sqrt(np.mean(pcm.astype(np.float32) ** 2)))
+                if rms > floor:
+                    speech_started = True
+                    silence = 0.0
+                elif speech_started:
+                    silence += BLOCK / SAMPLE_RATE
+
+                silence_limit = max(0.3, cfg.VAD_SILENCE_MS / 1000)
+                done = (speech_started and silence >= silence_limit and elapsed > 0.6) or elapsed > 12
+                if not done:
+                    continue
+
+                triggered = False
+                audio = preprocess(np.concatenate(buffer))
+                self._emit("PROCESSING")
+                details = self.transcriber.transcribe_details(audio)
+                text = details["text"]
+                if text and (not details["confidence"]
+                             or details["confidence"] >= cfg.STT_MIN_CONFIDENCE):
+                    self._emit("VERIFYING")
+                    ok, score = self.verifier.verify(audio)
+                    on_command(text, ok, score)
+                self._emit("LISTENING")
 
     def _whisper_loop(self, on_command: Callable[[str, bool, float], None]) -> None:
         """Fallback: listen in short windows and look for the wake word."""
@@ -643,7 +853,7 @@ class VoiceEngine:
             audio = record_command(max_seconds=4.0, silence=0.7, min_seconds=0.4)
             if audio.size == 0:
                 continue
-            audio_f = audio.astype(np.float32) / 32768.0
+            audio_f = preprocess(audio)
             text = self.transcriber.transcribe(audio_f)
             if not text:
                 continue
@@ -654,7 +864,7 @@ class VoiceEngine:
             if len(remainder.split()) < 2:
                 self.speaker.speak("Yes?")
                 audio = record_command(max_seconds=12, silence=0.9)
-                audio_f = audio.astype(np.float32) / 32768.0
+                audio_f = preprocess(audio)
                 remainder = self.transcriber.transcribe(audio_f)
                 text = remainder
             if text:
