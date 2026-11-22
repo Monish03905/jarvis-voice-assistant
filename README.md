@@ -34,6 +34,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Quick start](#quick-start)
 - [Verify it runs without a microphone](#verify-it-runs-without-a-microphone)
 - [First five minutes](#first-five-minutes)
+- [Finish setup](#finish-setup)
 - [Command cookbook](#command-cookbook)
 - [Voice pipeline](#voice-pipeline)
 - [Architecture](#architecture)
@@ -43,6 +44,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Vision, hardware, research, smart home](#vision-hardware-research-smart-home)
 - [Keys and accounts](#keys-and-accounts)
 - [Email accounts](#email-accounts)
+- [Browser automation and phone](#browser-automation-and-phone)
 - [API surface](#api-surface)
 - [Testing](#testing)
 - [Operations, diagnostics, and CI](#operations-diagnostics-and-ci)
@@ -173,6 +175,18 @@ Interactive API docs live at `http://127.0.0.1:8000/docs` — every HUD action i
 4. Try: *"Play lo-fi beats on YouTube"*, *"Open the downloads folder"*, *"How much did I spend this month?"*
 5. Try: *"Prepare my laptop for development"*, *"Add a task to call the bank tomorrow"*, *"What is on my agenda?"*, *"Read my screen"*, *"Why is my laptop slow?"*
 6. Add contacts in the setup wizard or with: *"Remember that Amma's phone is +91…"* (or edit `data/jarvis.db`).
+
+## Finish setup
+
+The code is complete; these steps bind JARVIS to you and your accounts. Each one is local to your machine — nothing is stored in the repository.
+
+- [ ] **Lock the microphone to your voice.** HUD → **Enroll my voice** (or `POST /api/voice/enroll`), then speak for about 12 seconds. The voiceprint is written to `data/voiceprint.npy`; until you enroll, JARVIS warns that the lock is open.
+- [ ] **Link your mail accounts.** `python tools/link_email.py` for each label (`personal`, `college`, …), or `--test` to verify what is already linked. Use app passwords — see [Email accounts](#email-accounts).
+- [ ] **Add cloud keys (optional).** `python tools/collect_keys.py` prompts for Gemini/OpenAI/Claude/ElevenLabs keys and writes only to the git-ignored `.env`. Without keys the local brain stays in charge.
+- [ ] **Connect Home Assistant (optional).** Put `HASS_URL` and a long-lived `HASS_TOKEN` in `.env`, then try *"Turn off the living room light"*.
+- [ ] **Add tool servers (optional).** Set `MCP_SERVERS` in `.env` to attach external MCP tools; they appear in the plugin registry and are audited like any other capability.
+- [ ] **Sign in to first-use UIs.** Scan the WhatsApp Web QR once, log into Instagram once, and sign into Phone Link. All of these live in the dedicated Chrome profile and Windows app, never in this repo.
+- [ ] **Confirm everything.** `GET /api/diagnostics` (or `python tools/diagnose.py`) shows each capability as ready or `needs_dependency`; the Vitals panel in the HUD shows the same state.
 
 ## Command cookbook
 

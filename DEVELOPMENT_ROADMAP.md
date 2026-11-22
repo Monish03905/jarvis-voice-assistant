@@ -135,7 +135,7 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 
 ## User-side setup still pending
 
-These are environmental, not code gaps:
+These are environmental, not code gaps. The same list lives in the README under **Finish setup** so it is visible to anyone cloning the repo.
 
 - [~] Enroll owner voiceprint (HUD → "Enroll my voice" or `/api/voice/enroll`)
 - [~] Link mail accounts: `python tools/link_email.py` (or `MAIL_<LABEL>_*` in `.env`)
