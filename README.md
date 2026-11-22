@@ -16,6 +16,16 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 
 > **Status — work in progress.** The backend, skill modules, and React HUD are implemented, and text commands through the HUD or `POST /api/command` are the verified path. The voice pipeline (wake word → STT → speaker check) is implemented but still being validated on the development machine — expect rough edges there, and run the no-microphone check below first.
 
+**At a glance**
+
+| | |
+| --- | --- |
+| What it is | A Windows desktop assistant you talk to: it verifies it is you, plans with a local LLM, then actually operates the PC |
+| Stack | Python 3.10 · FastAPI · React 18 HUD · Ollama · Resemblyzer voiceprint · Windows UI Automation |
+| Run it | `pip install -r requirements.txt` → `python setup.py` → `python start.py` (HUD at `http://127.0.0.1:8000`) |
+| No microphone? | Start with `--no-voice` and drive it by text |
+| Privacy | Offline brain by default; cloud models and keys are opt-in |
+
 ## Contents
 
 - [Why this project](#why-this-project)
