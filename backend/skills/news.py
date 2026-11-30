@@ -13,6 +13,7 @@ from typing import Optional
 import feedparser
 
 import config as cfg
+from backend import connectivity
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +64,8 @@ def fetch(category: str | None = None, limit: int = 8) -> list[dict]:
     cached = _CACHE.get(key)
     if cached and now - cached[0] < _TTL:
         return cached[1][:limit]
+    if connectivity.offline_active():
+        return cached[1][:limit] if cached else []
 
     articles: list[dict] = []
     seen: set[str] = set()
@@ -123,6 +126,8 @@ def feedparser_datetime(value: str) -> float:
 def get_news(category: str | None = None, count: int = 5) -> str:
     articles = fetch(category, limit=count)
     if not articles:
+        if connectivity.offline_active():
+            return "I am offline, Sir, so the news feeds are unavailable."
         return "I could not reach the news feeds, Sir."
     label = category or "world"
     lines = [f"{a['title']} ({a['source']})" for a in articles[:count]]
@@ -133,6 +138,8 @@ def briefing(category: str | None = None, count: int = 6) -> str:
     """Longer block used for spoken briefings and the HUD ticker."""
     articles = fetch(category, limit=count)
     if not articles:
+        if connectivity.offline_active():
+            return "I am offline, Sir, so I cannot pull a news briefing right now."
         return "I could not reach the news feeds, Sir."
     stamp = datetime.now().strftime("%H:%M")
     lines = [f"News briefing at {stamp}."]

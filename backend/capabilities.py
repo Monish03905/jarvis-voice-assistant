@@ -122,7 +122,12 @@ def _entries() -> list[Capability]:
 
     # Core ---------------------------------------------------------------
     add("chat", "Conversational brain", "Core", _ready(
-        "Local Ollama first, cloud providers optional.", "Ollama or a cloud API key"))
+        "Local-first: Ollama, llama.cpp/LM Studio/vLLM, open-weights Kimi; "
+        "cloud providers optional.", "Ollama or a local OpenAI-compatible server"))
+    add("offline", "Offline operation", "Core", _ready(
+        "OFFLINE_MODE auto-detects the network and skips every cloud call; "
+        "speech, memory and Windows skills keep working offline.",
+        "Set OFFLINE_MODE=on to force it"))
     add("routing", "Fast intent routing", "Core", _ready(
         "Regex fast path then structured model intent."))
     add("model_health", "Model health and circuit breaker", "Core", _ready(

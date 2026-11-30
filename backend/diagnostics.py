@@ -18,7 +18,7 @@ import psutil
 
 import backend.db as db
 import config as cfg
-from backend import capabilities, mcp_client, plugins
+from backend import capabilities, connectivity, mcp_client, plugins
 from backend.skills import security
 
 log = logging.getLogger("jarvis.diagnostics")
@@ -43,6 +43,13 @@ def _log_tail(lines: int = 150) -> list[str]:
     except OSError:
         return []
     return [redact(line) for line in content[-lines:]]
+
+
+def _offline_now() -> bool:
+    try:
+        return connectivity.offline_active()
+    except Exception:
+        return cfg.OFFLINE_MODE == "on"
 
 
 def _capabilities() -> dict:
@@ -108,6 +115,11 @@ def collect(include_logs: bool = True, include_network: bool = True) -> dict:
         "settings": {
             "brain_provider": cfg.BRAIN_PROVIDER,
             "ollama_model": cfg.OLLAMA_MODEL,
+            "offline_mode": cfg.OFFLINE_MODE,
+            "offline_now": _offline_now(),
+            "local_llm": bool(cfg.LOCAL_LLM_BASE_URL),
+            "local_llm_model": cfg.LOCAL_LLM_MODEL,
+            "kimi_configured": bool(cfg.KIMI_API_KEY),
             "host": cfg.HOST,
             "port": cfg.PORT,
             "trust_loopback": cfg.TRUST_LOOPBACK,

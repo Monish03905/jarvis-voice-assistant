@@ -43,6 +43,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Plans and agenda](#plans-and-agenda)
 - [Vision, hardware, research, smart home](#vision-hardware-research-smart-home)
 - [Keys and accounts](#keys-and-accounts)
+- [Offline mode and local brains](#offline-mode-and-local-brains)
 - [Email accounts](#email-accounts)
 - [Browser automation and phone](#browser-automation-and-phone)
 - [API surface](#api-surface)
@@ -391,6 +392,8 @@ Everything below is optional; JARVIS runs fully local without it.
 | Feature | Setting |
 | --- | --- |
 | Cloud brain | `GEMINI_API_KEY` / `OPENAI_API_KEY` / `CLAUDE_API_KEY` |
+| Open-weights Kimi K3 | `KIMI_API_KEY` (+ `KIMI_REASONING_EFFORT`) |
+| Local model server | `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL` |
 | Email (any number of accounts) | `MAIL_<LABEL>_ADDRESS` + `MAIL_<LABEL>_PASSWORD` |
 | Better TTS | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `TTS_ENGINE=elevenlabs` |
 | Location | `DEFAULT_CITY` (Open-Meteo is keyless) |
@@ -399,6 +402,27 @@ Everything below is optional; JARVIS runs fully local without it.
 | Permissions | `ALLOW_POWER_ACTIONS`, `ALLOW_FILE_DELETE`, `ALLOW_SHELL` |
 
 API keys are issued by each provider after you sign in; JARVIS cannot create them. Run `python tools/collect_keys.py` (or `python setup.py`) and paste each key at the hidden prompt; it is stored only in the git-ignored `.env`.
+
+## Offline mode and local brains
+
+JARVIS works with no internet at all. `OFFLINE_MODE=auto` (the default) probes the network and, while it is down, skips every cloud provider and cloud TTS call — the local brain, faster-whisper, pyttsx3 speech, memory, Windows skills, OCR and the HUD keep working. Set `OFFLINE_MODE=on` to force it, or `off` to never restrict providers.
+
+The reasoning layer is a chain, not a single model:
+
+1. **Ollama** — default `qwen3.5:4b` locally; change `OLLAMA_MODEL`.
+2. **Any OpenAI-compatible local server** — point `LOCAL_LLM_BASE_URL` at llama.cpp, LM Studio, vLLM or SGLang (`/v1` endpoint) and set `LOCAL_LLM_MODEL`. This is how 70B–600B+ open-weight MoE models run on your own hardware.
+3. **Kimi K3** — the 2.8-trillion-parameter open-weight MoE. Hosted API via `KIMI_API_KEY` (model `kimi-k3`, 1M-token context), or self-host the open weights and connect through `LOCAL_LLM_BASE_URL`.
+4. Gemini / OpenAI / Claude — optional cloud fallbacks, never used offline.
+
+Pick a model tier for your hardware and see serving commands in [docs/OFFLINE.md](docs/OFFLINE.md).
+
+```ini
+OFFLINE_MODE=auto
+LOCAL_LLM_BASE_URL=http://127.0.0.1:8080/v1
+LOCAL_LLM_MODEL=
+KIMI_API_KEY=
+KIMI_REASONING_EFFORT=low
+```
 
 ## Email accounts
 
@@ -559,7 +583,7 @@ Known limitations: UI Automation and web automation can break when Windows apps 
 
 Logs: `logs/jarvis.log`. Data: `data/jarvis.db`, `data/voiceprint.npy`, `data/reports/`.
 
-Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
 
 ## Credits
 

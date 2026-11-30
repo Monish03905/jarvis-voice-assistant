@@ -14,6 +14,7 @@ import requests
 from bs4 import BeautifulSoup
 
 import config as cfg
+from backend import connectivity
 from backend.brain import brain
 from backend.skills import security
 
@@ -84,6 +85,8 @@ def deep_research(topic: str, depth: int = 3) -> str:
     topic = (topic or "").strip(" .")
     if not topic:
         return "What should I research, Sir?"
+    if connectivity.offline_active():
+        return "Deep research needs an internet connection, Sir. I am offline."
     count = max(3, min(int(depth or 3) + 2, 6))
     results = _search(topic, count)
     sources: list[dict] = []
@@ -145,6 +148,8 @@ def deep_research(topic: str, depth: int = 3) -> str:
 
 def quick_brief(topic: str) -> str:
     """One-paragraph answer without writing a file."""
+    if connectivity.offline_active():
+        return "I am offline, Sir, so I cannot search the web for that."
     depth = 2
     results = _search(topic, 3)
     if not results:

@@ -26,6 +26,7 @@ from typing import Callable, Optional
 import numpy as np
 
 import config as cfg
+from backend import connectivity
 
 log = logging.getLogger(__name__)
 
@@ -419,6 +420,10 @@ class Speaker:
             return True
         if cfg.TTS_ENGINE == "pyttsx3":
             return False
+        if connectivity.offline_active():
+            # Cached Edge-TTS clips still play offline; everything else goes
+            # straight to the local SAPI voice instead of waiting on a timeout.
+            return self._edge(text)
         if cfg.TTS_ENGINE == "elevenlabs" and cfg.ELEVENLABS_API_KEY:
             if self._elevenlabs(text):
                 return True
@@ -442,6 +447,9 @@ class Speaker:
                 return self._play_file(cached)
         except Exception:
             cached = None
+
+        if connectivity.offline_active():
+            return False
 
         tmp = Path(tempfile.gettempdir()) / f"jarvis_tts_{os.getpid()}_{int(time.time()*1000)}.mp3"
         try:

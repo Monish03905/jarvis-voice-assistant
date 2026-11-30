@@ -1,7 +1,9 @@
 """JARVIS reasoning layer.
 
-Primary provider: local Ollama (fast, private, no key needed).
-Fallbacks: Gemini / OpenAI / Claude when a real key is configured.
+Local-first by design: Ollama, any OpenAI-compatible local server
+(llama.cpp / LM Studio / vLLM / SGLang) and optionally the open-weights
+Kimi K3 API. Cloud providers (Gemini / OpenAI / Claude) are optional
+fallbacks and are skipped entirely when offline mode is active.
 
 The brain exposes three things:
   * ``chat``        - conversational reply
@@ -23,6 +25,7 @@ import requests
 
 import config as cfg
 import backend.db as db
+from backend import connectivity
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +143,7 @@ def _now_context() -> str:
 # ---------------------------------------------------------------------------
 class OllamaProvider:
     name = "ollama"
+    local = True
 
     def __init__(self) -> None:
         self.host = cfg.OLLAMA_HOST
@@ -198,8 +202,143 @@ class OllamaProvider:
                     break
 
 
+class _OpenAICompatProvider:
+    """Shared /v1/chat/completions client for local servers and Kimi."""
+
+    name = "compat"
+    local = False
+    base_url = ""
+    model = ""
+    key = ""
+    timeout = 60
+
+    def _headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        return headers
+
+    def _payload(self, system: str, messages: List[Dict[str, str]], *,
+                 json_mode: bool, model: Optional[str], max_tokens: int,
+                 temperature: Optional[float], stream: bool) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "model": model or self.model,
+            "messages": [{"role": "system", "content": system}, *messages],
+            "max_tokens": max_tokens,
+            "temperature": cfg.AI_TEMPERATURE if temperature is None else temperature,
+            "stream": stream,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body
+
+    def available(self) -> bool:
+        return bool(self.base_url and self.model)
+
+    def chat(self, system: str, messages: List[Dict[str, str]], *,
+             json_mode: bool = False, model: Optional[str] = None,
+             max_tokens: int = 600, temperature: Optional[float] = None) -> str:
+        body = self._payload(system, messages, json_mode=json_mode, model=model,
+                             max_tokens=max_tokens, temperature=temperature,
+                             stream=False)
+        r = requests.post(f"{self.base_url}/chat/completions", headers=self._headers(),
+                          json=body, timeout=self.timeout)
+        r.raise_for_status()
+        data = r.json()
+        return (data["choices"][0]["message"].get("content") or "").strip()
+
+    def stream(self, system: str, messages: List[Dict[str, str]], *,
+               model: Optional[str] = None, max_tokens: int = 400,
+               temperature: Optional[float] = None) -> Iterable[str]:
+        body = self._payload(system, messages, json_mode=False, model=model,
+                             max_tokens=max_tokens, temperature=temperature,
+                             stream=True)
+        with requests.post(f"{self.base_url}/chat/completions", headers=self._headers(),
+                           json=body, timeout=self.timeout, stream=True) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                if not line:
+                    continue
+                text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+                if not text.startswith("data:"):
+                    continue
+                chunk = text[5:].strip()
+                if not chunk or chunk == "[DONE]":
+                    if chunk == "[DONE]":
+                        break
+                    continue
+                try:
+                    data = json.loads(chunk)
+                except json.JSONDecodeError:
+                    continue
+                choices = data.get("choices") or [{}]
+                delta = (choices[0] or {}).get("delta") or {}
+                piece = delta.get("content") or ""
+                if piece:
+                    yield piece
+
+
+class LocalOpenAIProvider(_OpenAICompatProvider):
+    """Any local OpenAI-compatible server: llama.cpp, LM Studio, vLLM, SGLang.
+
+    Large open-weight MoE models (DeepSeek, Qwen, Kimi) run here instead of a
+    cloud API; point LOCAL_LLM_BASE_URL at the server's /v1 endpoint.
+    """
+
+    name = "local"
+    local = True
+
+    def __init__(self) -> None:
+        self.base_url = cfg.LOCAL_LLM_BASE_URL
+        self.model = cfg.LOCAL_LLM_MODEL
+        self.key = cfg.LOCAL_LLM_API_KEY
+        self.timeout = cfg.LOCAL_LLM_TIMEOUT
+
+    def available(self) -> bool:
+        if not super().available():
+            return False
+        try:
+            requests.get(f"{self.base_url}/models", headers=self._headers(), timeout=2)
+            return True
+        except Exception:
+            return False
+
+
+class KimiProvider(_OpenAICompatProvider):
+    """Moonshot Kimi K3 — 2.8T open-weight MoE via its OpenAI-compatible API."""
+
+    name = "kimi"
+    local = False
+
+    def __init__(self) -> None:
+        self.base_url = cfg.KIMI_BASE_URL
+        self.model = cfg.KIMI_MODEL
+        self.key = cfg.KIMI_API_KEY
+        self.timeout = 120
+
+    def available(self) -> bool:
+        return bool(self.key) and len(self.key) > 20 and not self.key.lower().startswith("your")
+
+    def _payload(self, system: str, messages: List[Dict[str, str]], *,
+                 json_mode: bool, model: Optional[str], max_tokens: int,
+                 temperature: Optional[float], stream: bool) -> Dict[str, Any]:
+        # K3 keeps thinking on and fixes sampling params, so send neither
+        # temperature nor top_p; reasoning effort is the supported knob.
+        body: Dict[str, Any] = {
+            "model": model or self.model,
+            "messages": [{"role": "system", "content": system}, *messages],
+            "max_completion_tokens": max_tokens,
+            "reasoning_effort": cfg.KIMI_REASONING_EFFORT,
+            "stream": stream,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body
+
+
 class GeminiProvider:
     name = "gemini"
+    local = False
 
     def __init__(self) -> None:
         self.key = cfg.GEMINI_API_KEY
@@ -242,6 +381,7 @@ class GeminiProvider:
 
 class OpenAIProvider:
     name = "openai"
+    local = False
 
     def __init__(self) -> None:
         self.key = cfg.OPENAI_API_KEY
@@ -275,6 +415,7 @@ class OpenAIProvider:
 
 class ClaudeProvider:
     name = "claude"
+    local = False
 
     def __init__(self) -> None:
         self.key = cfg.CLAUDE_API_KEY
@@ -318,20 +459,25 @@ class Brain:
         self.providers: List[Any] = []
         preference = cfg.BRAIN_PROVIDER
         candidates = {
+            "local": LocalOpenAIProvider,
             "ollama": OllamaProvider,
+            "kimi": KimiProvider,
             "gemini": GeminiProvider,
             "openai": OpenAIProvider,
             "claude": ClaudeProvider,
         }
         if preference == "auto":
-            self.providers = [OllamaProvider(), GeminiProvider(), OpenAIProvider(), ClaudeProvider()]
+            self.providers = [
+                LocalOpenAIProvider(), OllamaProvider(), KimiProvider(),
+                GeminiProvider(), OpenAIProvider(), ClaudeProvider(),
+            ]
         elif preference in candidates:
             self.providers = [candidates[preference]()]
-            # local first even when a cloud provider was requested but is down
-            if preference != "ollama":
-                self.providers.append(OllamaProvider())
+            if preference not in {"ollama", "local"}:
+                # fall back to a local brain when the requested cloud is down
+                self.providers.extend([LocalOpenAIProvider(), OllamaProvider()])
         else:
-            self.providers = [OllamaProvider()]
+            self.providers = [LocalOpenAIProvider(), OllamaProvider()]
         self._active: Optional[Any] = None
         self._last_check = 0.0
         self.last_error = ""
@@ -402,12 +548,21 @@ class Brain:
             return deep
         return None
 
+    def _eligible(self) -> List[Any]:
+        """Providers allowed right now; offline mode drops every cloud brain."""
+        if connectivity.offline_active():
+            return [p for p in self.providers if getattr(p, "local", True)]
+        return list(self.providers)
+
     def _pick(self) -> Any:
         now = time.time()
+        eligible = self._eligible()
+        if self._active is not None and self._active not in eligible:
+            self._active = None
         if (self._active is not None and now - self._last_check < 30
                 and not self._cooling(self._active)):
             return self._active
-        for provider in self.providers:
+        for provider in eligible:
             if self._cooling(provider):
                 continue
             try:
@@ -422,18 +577,21 @@ class Brain:
 
     def status(self) -> dict:
         p = self._pick()
+        offline = connectivity.offline_active()
         return {
             "provider": getattr(p, "name", "offline"),
             "model": getattr(p, "model", ""),
             "online": p is not None,
+            "offline": offline,
             "error": self.last_error,
         }
 
     def health(self) -> dict:
         now = time.time()
         active = self._pick()
+        offline = connectivity.offline_active()
         items = []
-        for provider in self.providers:
+        for provider in self._eligible():
             name = getattr(provider, "name", "?")
             items.append({
                 "name": name,
@@ -445,6 +603,7 @@ class Brain:
         return {
             "active": getattr(active, "name", "offline"),
             "online": active is not None,
+            "offline": offline,
             "provider": getattr(active, "name", "offline"),
             "model": getattr(active, "model", ""),
             "error": self.last_error,
@@ -456,7 +615,7 @@ class Brain:
         """One-token probe per provider to compare real latency."""
         limit = max(5.0, timeout or cfg.AI_BENCHMARK_TIMEOUT)
         results = []
-        for provider in self.providers:
+        for provider in self._eligible():
             name = getattr(provider, "name", "?")
             started = time.time()
             try:

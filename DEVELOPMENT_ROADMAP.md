@@ -131,6 +131,19 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 - [x] Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`, this roadmap
 - [x] 100 offline unit tests (`python -m unittest discover -s tests`)
 
+## Phase 18 — Offline-first operation and open-weight models
+
+- [x] `OFFLINE_MODE=auto|on|off` with a cached network probe (`backend/connectivity.py`)
+- [x] Offline routing drops Kimi/Gemini/OpenAI/Claude and keeps Ollama + local servers
+- [x] `LOCAL_LLM_BASE_URL` support for llama.cpp, LM Studio, vLLM and SGLang (`/v1`)
+- [x] Kimi K3 (2.8T open-weight MoE) provider with reasoning-effort control
+- [x] Streaming for OpenAI-compatible local providers (low-latency speech)
+- [x] Offline TTS: cached Edge clips still play, otherwise local SAPI (`pyttsx3`)
+- [x] Weather, news, search, Wikipedia and research answer instantly when offline
+- [x] Offline state exposed in `/api/status`, `/api/model/health` and diagnostics
+- [x] `docs/OFFLINE.md` with hardware tiers and serving commands
+- [ ] User-side: install Ollama model and/or start a local server (see docs/OFFLINE.md)
+
 ---
 
 ## User-side setup still pending

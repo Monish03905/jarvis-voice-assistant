@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote, urlparse, parse_qs
 import requests
 
 import config as cfg
+from backend import connectivity
 
 _WEATHER_CODES = {
     0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
@@ -60,6 +61,8 @@ def _geocode(city: str) -> tuple[float, float, str] | None:
 
 def get_weather(city: str = "") -> str:
     city = (city or cfg.DEFAULT_CITY).strip()
+    if connectivity.offline_active():
+        return "I am offline, Sir, so live weather is unavailable right now."
     place = _geocode(city)
     if place is None:
         return f"I could not find {city}, Sir."
@@ -117,6 +120,8 @@ def wikipedia_search(topic: str) -> str:
     topic = (topic or "").strip()
     if not topic:
         return "What topic should I look up, Sir?"
+    if connectivity.offline_active():
+        return "I am offline, Sir, so Wikipedia is out of reach."
     try:
         response = requests.get(
             f"https://en.wikipedia.org/api/rest_v1/page/summary/{quote(topic.replace(' ', '_'))}",
@@ -138,6 +143,8 @@ def web_search(query: str, limit: int = 3) -> str:
     query = (query or "").strip()
     if not query:
         return "What should I search for, Sir?"
+    if connectivity.offline_active():
+        return "I am offline, Sir, so web search is unavailable right now."
     try:
         response = requests.get(
             "https://html.duckduckgo.com/html/",

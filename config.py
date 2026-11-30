@@ -74,6 +74,25 @@ OPENAI_MODEL = _env("OPENAI_MODEL", "gpt-4o-mini")
 CLAUDE_API_KEY = _env("CLAUDE_API_KEY")
 CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-sonnet-4-20250514")
 
+# Open-weights Kimi K3 (2.8T MoE). Cloud API by default; point BASE_URL at a
+# self-hosted vLLM/SGLang server to keep even this model private.
+KIMI_API_KEY = _env("KIMI_API_KEY")
+KIMI_BASE_URL = _env("KIMI_BASE_URL", "https://api.moonshot.ai/v1").rstrip("/")
+KIMI_MODEL = _env("KIMI_MODEL", "kimi-k3")
+KIMI_REASONING_EFFORT = _env("KIMI_REASONING_EFFORT", "low").lower()  # low | high | max
+
+# Any OpenAI-compatible local server: llama.cpp, LM Studio, vLLM, SGLang.
+# This is how large open MoE weights (DeepSeek, Qwen, Kimi) run without a cloud.
+LOCAL_LLM_BASE_URL = _env("LOCAL_LLM_BASE_URL").rstrip("/")
+LOCAL_LLM_MODEL = _env("LOCAL_LLM_MODEL")
+LOCAL_LLM_API_KEY = _env("LOCAL_LLM_API_KEY")
+LOCAL_LLM_TIMEOUT = _env_int("LOCAL_LLM_TIMEOUT", 180)
+
+# auto = probe the network; on = never touch cloud providers; off = always allow.
+OFFLINE_MODE = _env("OFFLINE_MODE", "auto").lower()
+if OFFLINE_MODE not in {"auto", "on", "off"}:
+    OFFLINE_MODE = "auto"
+
 AI_TEMPERATURE = _env_float("AI_TEMPERATURE", 0.6)
 AI_MAX_TOKENS = _env_int("AI_MAX_TOKENS", 600)
 AI_TIMEOUT = _env_int("AI_TIMEOUT", 60)
@@ -382,16 +401,40 @@ for detail."""
 def validate_config() -> list[str]:
     """Return a list of human-readable warnings (never raises)."""
     warnings: list[str] = []
-    if BRAIN_PROVIDER in {"auto", "ollama"}:
+    offline = OFFLINE_MODE == "on"
+    if not offline:
         try:
-            import urllib.request
+            from backend import connectivity
 
-            urllib.request.urlopen(f"{OLLAMA_HOST}/api/tags", timeout=3).read()
+            offline = connectivity.offline_active()
         except Exception:
+            offline = False
+
+    if BRAIN_PROVIDER in {"auto", "local", "ollama", "kimi"}:
+        local_ok = False
+        if LOCAL_LLM_BASE_URL:
+            local_ok = True
+        else:
+            try:
+                import urllib.request
+
+                urllib.request.urlopen(f"{OLLAMA_HOST}/api/tags", timeout=3).read()
+                local_ok = True
+            except Exception:
+                local_ok = False
+        if not local_ok:
             warnings.append(
-                f"Ollama is not reachable at {OLLAMA_HOST}. Start it with 'ollama serve'."
+                f"Ollama is not reachable at {OLLAMA_HOST} and LOCAL_LLM_BASE_URL is empty. "
+                "Start Ollama with 'ollama serve' or point LOCAL_LLM_BASE_URL at a "
+                "llama.cpp/LM Studio/vLLM server so JARVIS can think offline."
             )
-    if not (GEMINI_API_KEY or OPENAI_API_KEY or CLAUDE_API_KEY):
+
+    if offline:
+        warnings.append(
+            "Offline mode: cloud providers, Edge TTS and web skills are skipped; "
+            "local models, faster-whisper, pyttsx3 and Windows skills keep working."
+        )
+    elif not (GEMINI_API_KEY or OPENAI_API_KEY or CLAUDE_API_KEY or KIMI_API_KEY):
         warnings.append(
             "No cloud API key configured. JARVIS will run fully local via Ollama."
         )
