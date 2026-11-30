@@ -107,15 +107,20 @@ def git(root: str | None, action: str = "status", message: str = "") -> str:
     return "Unknown git action. Use status, diff, log, add, commit or push."
 
 
-def run_tests(root: str | None = None, runner: str = "auto") -> str:
+def test_result(root: str | None = None, runner: str = "auto") -> dict:
     project = _project(root)
     runner = (runner or "auto").lower()
     has_tests = (project / "tests").is_dir()
     if runner in {"auto", "unittest"} and has_tests:
-        return _format(_run(project, [_python(project), "-m", "unittest", "discover", "-s", "tests"]))
+        return _run(project, [_python(project), "-m", "unittest", "discover", "-s", "tests"])
     if runner in {"auto", "pytest"}:
-        return _format(_run(project, [_python(project), "-m", "pytest", "-q"]))
-    return "Unknown test runner."
+        return _run(project, [_python(project), "-m", "pytest", "-q"])
+    return {"ok": False, "code": -1, "command": runner,
+            "output": "Unknown test runner."}
+
+
+def run_tests(root: str | None = None, runner: str = "auto") -> str:
+    return _format(test_result(root, runner))
 
 
 def build(root: str | None = None) -> str:
@@ -175,7 +180,7 @@ def _backup_dir() -> Path:
     return folder
 
 
-def backup_project(root: str | None = None, label: str = "") -> str:
+def _backup(root: str | None = None, label: str = "") -> tuple[Path, int]:
     project = _project(root)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     suffix = re_safe(label)
@@ -195,9 +200,20 @@ def backup_project(root: str | None = None, label: str = "") -> str:
                 continue
             archive.write(path, rel)
             added += 1
+    return target, added
+
+
+def backup_archive(root: str | None = None, label: str = "") -> Path:
+    """Zip a project and return the archive path (no audit, for pipelines)."""
+    target, _ = _backup(root, label)
+    return target
+
+
+def backup_project(root: str | None = None, label: str = "") -> str:
+    target, added = _backup(root, label)
     security.audit("backup_project", "low", target=str(target), channel="local",
                    detail={"files": added})
-    return f"Backed up {added} files from {project.name} to {target}."
+    return f"Backed up {added} files from {_project(root).name} to {target}."
 
 
 def re_safe(value: str) -> str:

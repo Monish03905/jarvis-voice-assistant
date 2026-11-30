@@ -113,6 +113,13 @@ def _mcp_status() -> tuple[str, str, str]:
     return _ready(f"{len(data['servers'])} MCP server(s) configured.")
 
 
+def _autonomy_status(flag: bool, env: str, module: str,
+                     detail: str) -> tuple[str, str, str]:
+    if not flag:
+        return _setup(f"{detail} Enable it with {env}=true.", env)
+    return _module_status(module, detail)
+
+
 def _entries() -> list[Capability]:
     items: list[Capability] = []
 
@@ -265,6 +272,16 @@ def _entries() -> list[Capability]:
     add("plugins", "Python plugins", "Automation", _plugins_status())
     add("plugin_manifest", "Plugin SDK and permissions", "Automation", _plugins_status())
     add("mcp", "MCP client", "Automation", _mcp_status())
+    add("agents", "Multi-agent delegation", "Autonomy", _autonomy_status(
+        cfg.AGENTS_ENABLED, "AGENTS_ENABLED", "backend/agents.py",
+        "Role agents (planner, architect, coder, reviewer, tester, researcher) "
+        "with persisted delegated task runs."))
+    add("evolution", "Self-evolution proposals", "Autonomy", _autonomy_status(
+        cfg.EVOLUTION_ENABLED, "EVOLUTION_ENABLED", "backend/evolution.py",
+        "Review-gated patches to JARVIS itself with tests and rollback."))
+    add("factory", "Coding factory", "Autonomy", _autonomy_status(
+        cfg.FACTORY_ENABLED, "FACTORY_ENABLED", "backend/coding_factory.py",
+        "Plan-edit-test-fix loop on sandboxed projects; never edits own source."))
 
     # Security and operations -------------------------------------------
     add("audit", "Security audit log", "Security", _module_status(

@@ -310,6 +310,45 @@ CREATE TABLE IF NOT EXISTS developer_runs (
     duration_ms REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'delegate',
+    status TEXT NOT NULL DEFAULT 'running',
+    steps TEXT NOT NULL DEFAULT '[]',
+    result TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    cancel_requested INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS evolution_proposals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    rationale TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'proposed',
+    edits TEXT NOT NULL DEFAULT '[]',
+    diff TEXT NOT NULL DEFAULT '',
+    tests_ok INTEGER,
+    tests_output TEXT,
+    backup TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS factory_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal TEXT NOT NULL,
+    project TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    iteration INTEGER NOT NULL DEFAULT 0,
+    max_iterations INTEGER NOT NULL DEFAULT 3,
+    log TEXT NOT NULL DEFAULT '[]',
+    report TEXT,
+    backup TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    cancel_requested INTEGER NOT NULL DEFAULT 0
+);
 """
 
 _FTS_SCHEMA = """

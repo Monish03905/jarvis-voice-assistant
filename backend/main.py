@@ -21,7 +21,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 import config as cfg
 import backend.db as db
-from backend import autonomy, capabilities, mcp_client, memory, plugins, scheduler
+from backend import agents, autonomy, capabilities, coding_factory, evolution, mcp_client, memory, plugins, scheduler
 from backend.agent import JarvisAgent
 from backend.brain import brain
 from backend.skills import browser, knowledge, news, phone, updater
@@ -258,6 +258,33 @@ class EmailSearchRequest(BaseModel):
 class DevBackupRequest(BaseModel):
     root: str = "."
     label: str = ""
+
+
+class AgentRunRequest(BaseModel):
+    role: str = "planner"
+    task: str = ""
+    context: str = ""
+
+
+class AgentDelegateRequest(BaseModel):
+    goal: str = ""
+    steps: Optional[List[Dict[str, Any]]] = None
+
+
+class EvolutionProposeRequest(BaseModel):
+    goal: str = ""
+
+
+class EvolutionApplyRequest(BaseModel):
+    confirm: bool = False
+    run_tests: bool = True
+
+
+class FactoryJobRequest(BaseModel):
+    goal: str = ""
+    project: str = "."
+    max_iterations: Optional[int] = None
+    confirm: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +673,139 @@ async def run_dag(req: DagRequest):
         raise HTTPException(409, "This plan needs explicit confirmation.")
     reply, outcome = await autonomy.execute(req.goal, prepared, agent._run_action, agent._emit)
     return {"message": reply, "outcome": outcome}
+
+
+# ---------------------------------------------------------------------------
+# agents / self-evolution / coding factory
+# ---------------------------------------------------------------------------
+@app.get("/api/agents")
+async def agents_view():
+    return {"enabled": cfg.AGENTS_ENABLED, "roles": agents.roles(),
+            "tasks": agents.tasks(20)}
+
+
+@app.post("/api/agents/run")
+async def agents_run(req: AgentRunRequest):
+    if not cfg.AGENTS_ENABLED:
+        raise HTTPException(403, "Multi-agent delegation is disabled (AGENTS_ENABLED=false).")
+    if not req.task.strip():
+        raise HTTPException(400, "Give the agent a task.")
+    result = await asyncio.to_thread(agents.run_role, req.role, req.task, req.context)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "The agent failed."))
+    return result
+
+
+@app.post("/api/agents/delegate")
+async def agents_delegate(req: AgentDelegateRequest):
+    if not cfg.AGENTS_ENABLED:
+        raise HTTPException(403, "Multi-agent delegation is disabled (AGENTS_ENABLED=false).")
+    result = await asyncio.to_thread(agents.delegate, req.goal, req.steps)
+    if not result.get("task"):
+        raise HTTPException(400, result.get("error", "Delegation failed."))
+    security.audit("agent_delegate", "medium", channel="ui",
+                   target=str(result["task"].get("id")),
+                   detail={"goal": req.goal[:200]})
+    return result
+
+
+@app.get("/api/agents/tasks")
+async def agents_tasks(limit: int = 20):
+    return {"tasks": agents.tasks(limit)}
+
+
+@app.get("/api/agents/tasks/{task_id}")
+async def agents_task_view(task_id: int):
+    item = agents.task(task_id)
+    if item is None:
+        raise HTTPException(404, "Task not found.")
+    return item
+
+
+@app.post("/api/agents/tasks/{task_id}/cancel")
+async def agents_task_cancel(task_id: int):
+    if not agents.request_cancel(task_id):
+        raise HTTPException(404, "Task not found.")
+    return {"ok": True, "task": agents.task(task_id)}
+
+
+@app.get("/api/evolution/proposals")
+async def evolution_proposals(limit: int = 20):
+    return {"enabled": cfg.EVOLUTION_ENABLED, "proposals": evolution.proposals(limit)}
+
+
+@app.post("/api/evolution/proposals")
+async def evolution_propose(req: EvolutionProposeRequest):
+    if not cfg.EVOLUTION_ENABLED:
+        raise HTTPException(403, "Self-evolution is disabled (EVOLUTION_ENABLED=false).")
+    try:
+        item = await asyncio.to_thread(evolution.propose, req.goal)
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "proposal": item}
+
+
+@app.post("/api/evolution/proposals/{proposal_id}/apply")
+async def evolution_apply(proposal_id: int, req: EvolutionApplyRequest):
+    if not req.confirm:
+        raise HTTPException(409, "Applying a self-evolution proposal needs confirm=true.")
+    try:
+        result = await asyncio.to_thread(
+            evolution.apply, proposal_id, True, req.run_tests
+        )
+    except (ValueError, PermissionError) as exc:
+        raise HTTPException(400, str(exc))
+    return result
+
+
+@app.post("/api/evolution/proposals/{proposal_id}/rollback")
+async def evolution_rollback(proposal_id: int):
+    try:
+        result = await asyncio.to_thread(evolution.rollback, proposal_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return result
+
+
+@app.post("/api/evolution/proposals/{proposal_id}/reject")
+async def evolution_reject(proposal_id: int):
+    try:
+        result = evolution.reject(proposal_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return result
+
+
+@app.get("/api/factory/jobs")
+async def factory_jobs(limit: int = 20):
+    return {"enabled": cfg.FACTORY_ENABLED, "jobs": coding_factory.jobs(limit)}
+
+
+@app.post("/api/factory/jobs")
+async def factory_start(req: FactoryJobRequest):
+    if not cfg.FACTORY_ENABLED:
+        raise HTTPException(403, "The coding factory is disabled (FACTORY_ENABLED=false).")
+    if not req.confirm:
+        raise HTTPException(409, "Starting a factory job needs confirm=true.")
+    result = coding_factory.start(req.goal, req.project, req.max_iterations)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "Could not start the job."))
+    return result
+
+
+@app.get("/api/factory/jobs/{job_id}")
+async def factory_job_view(job_id: int):
+    item = coding_factory.job(job_id)
+    if item is None:
+        raise HTTPException(404, "Job not found.")
+    return item
+
+
+@app.post("/api/factory/jobs/{job_id}/cancel")
+async def factory_job_cancel(job_id: int):
+    if not coding_factory.request_cancel(job_id):
+        raise HTTPException(409, "Job is missing or already finished.")
+    return {"ok": True, "job": coding_factory.job(job_id)}
 
 
 # ---------------------------------------------------------------------------

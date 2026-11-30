@@ -185,6 +185,16 @@ PLAN_TIMEOUT_SECONDS = _env_int("PLAN_TIMEOUT_SECONDS", 600)
 STEP_MAX_RETRIES = _env_int("STEP_MAX_RETRIES", 1)
 SCHEDULER_ENABLED = _env_bool("SCHEDULER_ENABLED", True)
 
+# ------------------------------------------- agents, evolution, coding factory
+AGENTS_ENABLED = _env_bool("AGENTS_ENABLED", True)
+AGENT_MAX_STEPS = max(1, min(_env_int("AGENT_MAX_STEPS", 6), 10))
+EVOLUTION_ENABLED = _env_bool("EVOLUTION_ENABLED", True)
+EVOLUTION_MAX_FILES = max(1, min(_env_int("EVOLUTION_MAX_FILES", 4), 8))
+EVOLUTION_MAX_FILE_KB = max(8, min(_env_int("EVOLUTION_MAX_FILE_KB", 120), 400))
+FACTORY_ENABLED = _env_bool("FACTORY_ENABLED", True)
+FACTORY_MAX_ITERATIONS = max(1, min(_env_int("FACTORY_MAX_ITERATIONS", 3), 5))
+FACTORY_STEP_TIMEOUT = max(30, _env_int("FACTORY_STEP_TIMEOUT", 600))
+
 # ---------------------------------------------------------------- calendar
 CALENDAR_ICS_URL = _env("CALENDAR_ICS_URL")
 CALENDAR_ICS_PATHS = _env("CALENDAR_ICS_PATHS", "")

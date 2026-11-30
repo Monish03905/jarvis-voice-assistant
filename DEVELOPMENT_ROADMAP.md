@@ -144,6 +144,17 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 - [x] `docs/OFFLINE.md` with hardware tiers and serving commands
 - [ ] User-side: install Ollama model and/or start a local server (see docs/OFFLINE.md)
 
+## Phase 19 — Autonomous engineering
+
+- [x] Multi-agent roles (planner, architect, coder, reviewer, tester, researcher) with persisted delegated runs (`backend/agents.py`, `/api/agents/*`)
+- [x] Self-evolution proposals limited to safe paths, explicit confirmed apply, project backup, auto-rollback on failing tests (`backend/evolution.py`, `/api/evolution/*`)
+- [x] Autonomous coding factory: background plan-edit-test-fix loop with iteration cap, per-edit rollback and cancellation (`backend/coding_factory.py`, `/api/factory/*`)
+- [x] Refuses JARVIS's own source in the factory; self-changes only through reviewed proposals
+- [x] New capability entries (`agents`, `evolution`, `factory`) and `AGENTS_ENABLED` / `EVOLUTION_ENABLED` / `FACTORY_ENABLED` flags
+- [x] 15 new offline tests (131 total) covering delegation, path guards, rollback and cancellation
+- [x] `docs/AUTONOMY.md` with endpoints, limits and safety model
+- [ ] HUD panels for agents, evolution and factory (API is ready; HUD 3.0 work)
+
 ---
 
 ## User-side setup still pending

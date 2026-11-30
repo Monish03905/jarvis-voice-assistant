@@ -44,6 +44,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Vision, hardware, research, smart home](#vision-hardware-research-smart-home)
 - [Keys and accounts](#keys-and-accounts)
 - [Offline mode and local brains](#offline-mode-and-local-brains)
+- [Agents, self-evolution and the coding factory](#agents-self-evolution-and-the-coding-factory)
 - [Email accounts](#email-accounts)
 - [Browser automation and phone](#browser-automation-and-phone)
 - [API surface](#api-surface)
@@ -426,6 +427,40 @@ KIMI_API_KEY=
 KIMI_REASONING_EFFORT=low
 ```
 
+## Agents, self-evolution and the coding factory
+
+Three autonomy subsystems share the same brain chain (so they work offline) and all of their state is in SQLite and the audit log. Full guide: [docs/AUTONOMY.md](docs/AUTONOMY.md).
+
+**Multi-agent delegation** — six roles (planner, architect, coder, reviewer, tester, researcher). Agents reason and return text; acting on it still needs the normal confirmation.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/agents/delegate \
+  -H "Content-Type: application/json" \
+  -d '{"goal": "Add rate limiting to the research endpoint"}'
+```
+
+**Self-evolution** — JARVIS proposes patches to its own code, you review the diff, and applying requires `confirm: true`. Paths are whitelisted (`backend/`, `tests/`, `docs/`), credentials and security code are refused, the project is backed up, and a failing test run rolls the change back automatically.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/evolution/proposals -d '{"goal":"..."}'
+curl -X POST http://127.0.0.1:8000/api/evolution/proposals/1/apply \
+  -H "Content-Type: application/json" -d '{"confirm": true}'
+```
+
+**Coding factory** — an autonomous plan-edit-test-fix loop for *other* projects (it refuses JARVIS's own source). Jobs run in the background, snapshot the project, cap iterations (`FACTORY_MAX_ITERATIONS`), and roll back every unverified edit on failure or cancel.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/factory/jobs \
+  -H "Content-Type: application/json" \
+  -d '{"goal":"Add input validation and tests","project":"C:/dev/my-app","confirm":true}'
+```
+
+```ini
+AGENTS_ENABLED=true
+EVOLUTION_ENABLED=true
+FACTORY_ENABLED=true
+```
+
 ## Email accounts
 
 Use the local linker; it hides the password, tests IMAP + SMTP, and writes only to the git-ignored `.env`:
@@ -585,7 +620,7 @@ Known limitations: UI Automation and web automation can break when Windows apps 
 
 Logs: `logs/jarvis.log`. Data: `data/jarvis.db`, `data/voiceprint.npy`, `data/reports/`.
 
-Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
 
 ## Credits
 
