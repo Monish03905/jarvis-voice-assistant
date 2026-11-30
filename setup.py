@@ -146,24 +146,24 @@ def collect_keys() -> None:
     print("\n--- Optional API keys ------------------------------------------")
     print("These keys are issued by each provider after you sign in; JARVIS cannot")
     print("create them. Paste one at a time (hidden) or press Enter to skip.")
+    print("Full inventory and fallbacks: docs/API_KEYS.md")
     from tools.link_email import read_env, upsert_env
+    from tools.collect_keys import CHOICES
 
     current = {}
     for line in read_env():
         match = re.match(r"^([A-Z0-9_]+)=(.*)$", line)
         if match:
             current[match.group(1)] = match.group(2).strip().strip('"')
-    choices = [
-        ("GEMINI_API_KEY", "Gemini", "https://aistudio.google.com/apikey"),
-        ("OPENAI_API_KEY", "OpenAI", "https://platform.openai.com/api-keys"),
-        ("CLAUDE_API_KEY", "Claude", "https://console.anthropic.com/settings/keys"),
-        ("NEWS_API_KEY", "NewsAPI (RSS works without it)", "https://newsapi.org/register"),
-    ]
     updates = {}
-    for key, label, url in choices:
+    for key, label, url, secret in CHOICES:
         state = "set" if current.get(key) else "empty"
+        hint = f" [{state}]" + (f" {url}" if url else "")
         try:
-            value = getpass.getpass(f"{label} [{state}] {url}\n  key (hidden): ")
+            if secret:
+                value = getpass.getpass(f"{label}{hint}\n  value (hidden): ")
+            else:
+                value = input(f"{label}{hint}\n  value: ")
         except (EOFError, KeyboardInterrupt):
             print()
             continue

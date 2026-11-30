@@ -183,7 +183,7 @@ The code is complete; these steps bind JARVIS to you and your accounts. Each one
 
 - [ ] **Lock the microphone to your voice.** HUD → **Enroll my voice** (or `POST /api/voice/enroll`), then speak for about 12 seconds. The voiceprint is written to `data/voiceprint.npy`; until you enroll, JARVIS warns that the lock is open.
 - [ ] **Link your mail accounts.** `python tools/link_email.py` for each label (`personal`, `college`, …), or `--test` to verify what is already linked. Use app passwords — see [Email accounts](#email-accounts).
-- [ ] **Add cloud keys (optional).** `python tools/collect_keys.py` prompts for Gemini/OpenAI/Claude/ElevenLabs keys and writes only to the git-ignored `.env`. Without keys the local brain stays in charge.
+- [ ] **Add cloud keys (optional).** `python tools/collect_keys.py` prompts for Kimi K3, Gemini, OpenAI, Claude, ElevenLabs, weather/news and Home Assistant, and writes only to the git-ignored `.env`. Without keys the local brain stays in charge. Full list: [docs/API_KEYS.md](docs/API_KEYS.md).
 - [ ] **Connect Home Assistant (optional).** Put `HASS_URL` and a long-lived `HASS_TOKEN` in `.env`, then try *"Turn off the living room light"*.
 - [ ] **Add tool servers (optional).** Set `MCP_SERVERS` in `.env` to attach external MCP tools; they appear in the plugin registry and are audited like any other capability.
 - [ ] **Sign in to first-use UIs.** Scan the WhatsApp Web QR once, log into Instagram once, and sign into Phone Link. All of these live in the dedicated Chrome profile and Windows app, never in this repo.
@@ -393,15 +393,17 @@ Everything below is optional; JARVIS runs fully local without it.
 | --- | --- |
 | Cloud brain | `GEMINI_API_KEY` / `OPENAI_API_KEY` / `CLAUDE_API_KEY` |
 | Open-weights Kimi K3 | `KIMI_API_KEY` (+ `KIMI_REASONING_EFFORT`) |
-| Local model server | `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL` |
+| Local model server | `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL`, `LOCAL_LLM_API_KEY` |
 | Email (any number of accounts) | `MAIL_<LABEL>_ADDRESS` + `MAIL_<LABEL>_PASSWORD` |
 | Better TTS | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `TTS_ENGINE=elevenlabs` |
-| Location | `DEFAULT_CITY` (Open-Meteo is keyless) |
+| Location & news | `DEFAULT_CITY` (Open-Meteo/RSS are keyless; `WEATHER_API_KEY`, `NEWS_API_KEY` optional) |
+| Calendar | `CALENDAR_ICS_URL` (secret iCal address) or `CALENDAR_ICS_PATHS` |
 | Smart home | `HASS_URL`, `HASS_TOKEN` |
+| External tools | `MCP_SERVERS` |
 | Interface | `DEFAULT_MODE`, `PRIVACY_ON_START` |
 | Permissions | `ALLOW_POWER_ACTIONS`, `ALLOW_FILE_DELETE`, `ALLOW_SHELL` |
 
-API keys are issued by each provider after you sign in; JARVIS cannot create them. Run `python tools/collect_keys.py` (or `python setup.py`) and paste each key at the hidden prompt; it is stored only in the git-ignored `.env`.
+API keys are issued by each provider after you sign in; JARVIS cannot create them. Run `python tools/collect_keys.py`, `python tools/link_email.py` (or `python setup.py`) and paste each value at the hidden prompt; it is stored only in the git-ignored `.env`. The complete inventory with provider links and keyless fallbacks is in [docs/API_KEYS.md](docs/API_KEYS.md).
 
 ## Offline mode and local brains
 
@@ -583,7 +585,7 @@ Known limitations: UI Automation and web automation can break when Windows apps 
 
 Logs: `logs/jarvis.log`. Data: `data/jarvis.db`, `data/voiceprint.npy`, `data/reports/`.
 
-Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
 
 ## Credits
 

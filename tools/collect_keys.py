@@ -23,11 +23,24 @@ if hasattr(sys.stdout, "reconfigure"):
 
 from tools.link_email import read_env, upsert_env
 
+# (env key, label, where to get it, is_secret)
 CHOICES = [
-    ("GEMINI_API_KEY", "Gemini", "https://aistudio.google.com/apikey"),
-    ("OPENAI_API_KEY", "OpenAI", "https://platform.openai.com/api-keys"),
-    ("CLAUDE_API_KEY", "Claude", "https://console.anthropic.com/settings/keys"),
-    ("NEWS_API_KEY", "NewsAPI (RSS works without it)", "https://newsapi.org/register"),
+    ("KIMI_API_KEY", "Kimi K3 (open weights, cloud fallback)",
+     "https://platform.moonshot.ai/console/api-keys", True),
+    ("GEMINI_API_KEY", "Gemini", "https://aistudio.google.com/apikey", True),
+    ("OPENAI_API_KEY", "OpenAI", "https://platform.openai.com/api-keys", True),
+    ("CLAUDE_API_KEY", "Claude", "https://console.anthropic.com/settings/keys", True),
+    ("ELEVENLABS_API_KEY", "ElevenLabs TTS (Edge/pyttsx3 work without it)",
+     "https://elevenlabs.io/app/settings/api-keys", True),
+    ("WEATHER_API_KEY", "OpenWeatherMap (Open-Meteo works without it)",
+     "https://openweathermap.org/api", True),
+    ("NEWS_API_KEY", "NewsAPI (RSS works without it)",
+     "https://newsapi.org/register", True),
+    ("HASS_URL", "Home Assistant URL (e.g. http://192.168.1.10:8123)", "", False),
+    ("HASS_TOKEN", "Home Assistant long-lived token (with HASS_URL)",
+     "https://my.home-assistant.io/ (Profile -> Security)", True),
+    ("CALENDAR_ICS_URL", "Calendar secret iCal address (treat like a password)",
+     "https://calendar.google.com -> Settings -> secret iCal address", True),
 ]
 
 
@@ -37,13 +50,17 @@ def main() -> int:
         match = re.match(r"^([A-Z0-9_]+)=(.*)$", line)
         if match:
             current[match.group(1)] = match.group(2).strip().strip('"')
-    print("Optional API keys. Paste at the prompt (hidden) or press Enter to skip.")
-    print("JARVIS stays fully local without any of these.\n")
+    print("Optional keys and credentials. Paste at the prompt (hidden) or press Enter to skip.")
+    print("JARVIS stays fully local without any of these. Full list: docs/API_KEYS.md\n")
     updates = {}
-    for key, label, url in CHOICES:
+    for key, label, url, secret in CHOICES:
         state = "already set" if current.get(key) else "empty"
+        hint = f" [{state}]" + (f" {url}" if url else "")
         try:
-            value = getpass.getpass(f"{label} [{state}] {url}\n  key (hidden): ")
+            if secret:
+                value = getpass.getpass(f"{label}{hint}\n  value (hidden): ")
+            else:
+                value = input(f"{label}{hint}\n  value: ")
         except (EOFError, KeyboardInterrupt):
             print()
             break
