@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import DevicePanel from './DevicePanel';
 
 const TABS = [
   ['capabilities', 'Systems'],
+  ['devices', 'Devices'],
   ['security', 'Security'],
   ['memory', 'Memory'],
   ['knowledge', 'Knowledge'],
@@ -226,6 +228,8 @@ function OpsDrawer({ api = '', onClose }) {
           </div>
         )}
         {notice && <div className="ops-alert info">{notice}</div>}
+
+        {tab === 'devices' && <DevicePanel api={api} />}
 
         {caps && (
           <>
