@@ -224,6 +224,18 @@ AUTH_LOCK_MINUTES = max(1, _env_int("AUTH_LOCK_MINUTES", 30))
 GATEWAY_CHALLENGE_TTL = max(30, _env_int("GATEWAY_CHALLENGE_TTL", 120))
 GATEWAY_NONCE_TTL = max(60, _env_int("GATEWAY_NONCE_TTL", 300))
 
+# ------------------------------------------------ secure device hub & tasks
+# Commands are queued per device, delivered over the paired WebSocket and
+# acknowledged; the database is the source of truth, not the socket.
+DEVICE_HUB_ENABLED = _env_bool("DEVICE_HUB_ENABLED", True)
+LOCAL_DEVICE_NAME = _env("LOCAL_DEVICE_NAME", "Dell laptop").strip() or "Dell laptop"
+HUB_COMMAND_TTL = max(30, _env_int("HUB_COMMAND_TTL", 900))
+HUB_MAX_PENDING = max(10, _env_int("HUB_MAX_PENDING", 200))
+HUB_MAX_COMMANDS_KEPT = max(50, _env_int("HUB_MAX_COMMANDS_KEPT", 1000))
+HUB_HEARTBEAT_TIMEOUT = max(30, _env_int("HUB_HEARTBEAT_TIMEOUT", 120))
+TASK_MAX_CHECKPOINTS = max(5, _env_int("TASK_MAX_CHECKPOINTS", 50))
+TASK_MAX_EVENTS = max(50, _env_int("TASK_MAX_EVENTS", 500))
+
 # ---------------------------------------------------------------- calendar
 CALENDAR_ICS_URL = _env("CALENDAR_ICS_URL")
 CALENDAR_ICS_PATHS = _env("CALENDAR_ICS_PATHS", "")
@@ -423,7 +435,7 @@ HOST = _env("HOST", "127.0.0.1")
 PORT = _env_int("PORT", 8000)
 LOG_LEVEL = _env("LOG_LEVEL", "INFO").upper()
 DEBUG_MODE = _env_bool("DEBUG_MODE", False)
-VERSION = _env("JARVIS_VERSION", "3.2.0")
+VERSION = _env("JARVIS_VERSION", "4.0.0")
 UPDATE_MANIFEST_URL = _env("UPDATE_MANIFEST_URL")
 
 JARVIS_SYSTEM_PROMPT = f"""You are {ASSISTANT_NAME}, a personal AI assistant for {USER_TITLE}.

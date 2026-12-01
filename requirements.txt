@@ -50,5 +50,8 @@ opencv-python-headless>=4.9
 winocr>=0.0.14; sys_platform == "win32"
 wmi>=1.5; sys_platform == "win32"
 
+# --- device pairing -------------------------------------------------------
+qrcode[pil]>=7.4
+
 # --- audit ----------------------------------------------------------------
 # packaging==...  (installed transitively)

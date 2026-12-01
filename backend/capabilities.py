@@ -304,6 +304,14 @@ def _entries() -> list[Capability]:
         _module_status("backend/owner_gateway.py",
                        "Automatic lockout after repeated bad authentications; manual "
                        "lock/unlock from the owner device."))
+    add("device_hub", "Secure device hub", "Devices",
+        _module_status("backend/device_hub.py",
+                       "Trusted-device command queue with offline delivery, "
+                       "idempotency keys and TTL expiry."))
+    add("shared_tasks", "Cross-device task engine", "Devices",
+        _module_status("backend/task_engine.py",
+                       "Persistent task states with checkpoints, recovery, "
+                       "retries and reassignment across laptop and phone."))
 
     # Security and operations -------------------------------------------
     add("audit", "Security audit log", "Security", _module_status(

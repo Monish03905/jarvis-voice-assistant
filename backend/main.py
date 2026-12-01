@@ -11,7 +11,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import psutil
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -23,7 +23,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 import config as cfg
 import backend.db as db
-from backend import agents, autonomy, capabilities, coding_factory, debug_engine, evolution, mcp_client, memory, owner_gateway, plugins, scheduler, skill_versions, software_factory
+from backend import agents, autonomy, capabilities, coding_factory, debug_engine, device_hub, evolution, mcp_client, memory, owner_gateway, plugins, scheduler, skill_versions, software_factory, task_engine, voice
 from backend.agent import JarvisAgent
 from backend.brain import brain
 from backend.skills import browser, knowledge, news, phone, updater
@@ -59,8 +59,35 @@ async def lifespan(app: FastAPI):
         log.warning(warning)
     agent = JarvisAgent(hud_emit=hud_emit)
     await agent.start()
+    loop = asyncio.get_running_loop()
+
+    def _broadcast(payload: Dict[str, Any]) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(hud_emit(payload), loop)
+        except RuntimeError:
+            pass
+
+    device_hub.set_notifier(_broadcast)
+    task_engine.set_notifier(_broadcast)
+    device_hub.sweep()
+    device_hub.prune()
+    for paused in task_engine.recover():
+        log.info("task %s paused after restart", paused["task_id"])
+
+    async def _hub_upkeep() -> None:
+        while True:
+            await asyncio.sleep(30)
+            try:
+                device_hub.sweep()
+            except Exception:
+                log.debug("hub upkeep failed", exc_info=True)
+
+    upkeep = asyncio.create_task(_hub_upkeep())
     log.info("JARVIS server ready on http://%s:%s", cfg.HOST, cfg.PORT)
     yield
+    upkeep.cancel()
+    device_hub.set_notifier(None)
+    task_engine.set_notifier(None)
     if agent:
         await agent.stop()
 
@@ -258,6 +285,11 @@ class VoiceSamplesRequest(BaseModel):
     name: str = "owner"
 
 
+class VoiceVerifyRequest(BaseModel):
+    audio: str = ""
+    device: str = ""
+
+
 class OwnerDeviceRequest(BaseModel):
     name: str
     kind: str = "phone"
@@ -293,6 +325,60 @@ class ChallengeRequest(BaseModel):
 class StrongAuthRequest(BaseModel):
     action: str = "gateway"
     params: Dict[str, Any] = {}
+
+
+class HubCommandRequest(BaseModel):
+    device: str
+    action: str = "command"
+    params: Dict[str, Any] = {}
+    ttl: Optional[int] = None
+    idempotency_key: Optional[str] = None
+    text: str = ""
+    confirm: bool = False
+    pin: str = ""
+    nonce: str = ""
+
+
+class HubResultRequest(BaseModel):
+    ok: bool = True
+    result: Any = None
+    error: str = ""
+
+
+class HubNotifyRequest(BaseModel):
+    device: str
+    title: str = "JARVIS"
+    text: str = ""
+
+
+class HubTaskRequest(BaseModel):
+    title: str
+    target: str = ""
+    origin: str = ""
+    priority: int = 2
+    permissions: List[str] = []
+    plan: List[Any] = []
+    confirm: bool = False
+    pin: str = ""
+    nonce: str = ""
+
+
+class HubTaskStatusRequest(BaseModel):
+    state: str
+    message: str = ""
+    result: Any = None
+    error: str = ""
+    progress: Optional[int] = None
+
+
+class HubCheckpointRequest(BaseModel):
+    label: str
+    progress: Optional[int] = None
+    data: Any = None
+
+
+class HubReassignRequest(BaseModel):
+    target: str
 
 
 class MCPCallRequest(BaseModel):
@@ -411,6 +497,7 @@ async def ws_endpoint(ws: WebSocket):
     _clients.append(ws)
     await ws.send_json({"type": "connected", "version": cfg.VERSION,
                         "time": datetime.now().isoformat()})
+    ws_device: Optional[str] = None
     try:
         while True:
             message = await ws.receive_json()
@@ -437,6 +524,73 @@ async def ws_endpoint(ws: WebSocket):
                     await ws.send_json({"type": "gateway", "decision": decision})
                     continue
                 asyncio.create_task(agent.handle_command(text, source="ui"))
+            elif kind == "device.hello":
+                name = str(message.get("name") or (session or {}).get("device_name") or "")
+                try:
+                    device = await asyncio.to_thread(
+                        device_hub.register, name,
+                        str(message.get("kind") or ""),
+                        message.get("capabilities"),
+                        str(message.get("platform") or ""),
+                        str(message.get("version") or ""))
+                except (PermissionError, ValueError) as exc:
+                    await ws.send_json({"type": "hub.error", "error": str(exc)})
+                    continue
+                ws_device = device["name"]
+                await ws.send_json({"type": "hub.ready", "device": device})
+                for command in await asyncio.to_thread(device_hub.outbox, ws_device):
+                    await ws.send_json({"type": "hub.command", "command": command})
+            elif kind == "device.heartbeat":
+                name = str(message.get("name") or ws_device
+                           or (session or {}).get("device_name") or "")
+                try:
+                    device = await asyncio.to_thread(device_hub.heartbeat, name)
+                except ValueError as exc:
+                    await ws.send_json({"type": "hub.error", "error": str(exc)})
+                    continue
+                ws_device = device["name"]
+                await ws.send_json({"type": "hub.heartbeat", "device": device})
+            elif kind == "hub.ack":
+                try:
+                    command = await asyncio.to_thread(
+                        device_hub.ack, str(message.get("command_id") or ""),
+                        str(message.get("device") or ws_device or "") or None)
+                except (PermissionError, ValueError) as exc:
+                    await ws.send_json({"type": "hub.error", "error": str(exc)})
+                    continue
+                await ws.send_json({"type": "hub.ack", "command": command})
+            elif kind == "hub.result":
+                try:
+                    command = await asyncio.to_thread(
+                        device_hub.finish, str(message.get("command_id") or ""),
+                        bool(message.get("ok", True)), message.get("result"),
+                        str(message.get("error") or ""),
+                        str(message.get("device") or ws_device or "") or None)
+                except (PermissionError, ValueError) as exc:
+                    await ws.send_json({"type": "hub.error", "error": str(exc)})
+                    continue
+                await ws.send_json({"type": "hub.result", "command": command})
+            elif kind == "hub.cancel":
+                try:
+                    command = await asyncio.to_thread(
+                        device_hub.cancel, str(message.get("command_id") or ""),
+                        str(message.get("reason") or "cancelled by device"))
+                except ValueError as exc:
+                    await ws.send_json({"type": "hub.error", "error": str(exc)})
+                    continue
+                await ws.send_json({"type": "hub.cancel", "command": command})
+            elif kind == "task.event":
+                progress_value = message.get("progress")
+                try:
+                    task = await asyncio.to_thread(
+                        task_engine.checkpoint, str(message.get("task_id") or ""),
+                        str(message.get("message") or "checkpoint"),
+                        int(progress_value) if progress_value is not None else None,
+                        message.get("data"))
+                except (ValueError, TypeError) as exc:
+                    await ws.send_json({"type": "hub.error", "error": str(exc)})
+                    continue
+                await ws.send_json({"type": "hub.task", "task": task})
             elif kind == "ping":
                 await ws.send_json({"type": "pong"})
     except WebSocketDisconnect:
@@ -444,6 +598,11 @@ async def ws_endpoint(ws: WebSocket):
     except Exception as exc:
         log.debug("websocket error: %s", exc)
     finally:
+        if ws_device:
+            try:
+                await asyncio.to_thread(device_hub.offline, ws_device)
+            except Exception:
+                log.debug("could not mark %s offline", ws_device)
         if ws in _clients:
             _clients.remove(ws)
 
@@ -594,6 +753,36 @@ async def voice_test():
     return {"ok": ok, "score": score}
 
 
+@app.post("/api/voice/verify")
+async def voice_verify(req: VoiceVerifyRequest, request: Request):
+    """Check a recorded WAV sample against the enrolled owner voiceprint.
+
+    Paired phones record press-to-talk audio and send it here before posting
+    the transcript to /api/command, so the server never trusts a client-side
+    voice verdict. Verification is convenience-grade, not authentication.
+    """
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    if not agent.voice.enrolled:
+        raise HTTPException(409, "No voiceprint is enrolled on the laptop.")
+    device = getattr(request.state, "device", None) or {}
+    if not device and not (security.is_loopback(_client_ip(request)) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Pair this device before verifying voice.")
+    try:
+        raw = base64.b64decode(req.audio or "", validate=True)
+        audio = voice.decode_wav_bytes(raw)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    if audio.size < voice.SAMPLE_RATE // 2:
+        raise HTTPException(400, "Record at least half a second of speech.")
+    ok, score = await asyncio.to_thread(agent.voice.verify, audio)
+    security.audit("voice_verified", "high", status="ok" if ok else "denied",
+                   target=device.get("device_name") or req.device or "local",
+                   channel="api", detail={"score": score,
+                                          "seconds": round(audio.size / voice.SAMPLE_RATE, 2)})
+    return {"ok": ok, "score": score, "threshold": cfg.VOICE_MATCH_THRESHOLD}
+
+
 @app.delete("/api/voice")
 async def voice_forget():
     if agent is None:
@@ -632,6 +821,8 @@ async def status():
         "capabilities": capabilities.summary(),
         "health": await asyncio.to_thread(updater.system_health),
         "stats": db.command_stats(),
+        "hub": await asyncio.to_thread(device_hub.status),
+        "tasks": await asyncio.to_thread(task_engine.status),
     }
 
 
@@ -766,8 +957,15 @@ async def pairing_payload(request: Request, device_name: str = "Nothing Phone 2a
         data = security.create_pairing_code(device_name)
     except ValueError as exc:
         raise HTTPException(403, str(exc))
-    host = request.headers.get("host") or f"{cfg.HOST}:{cfg.PORT}"
-    uri = (f"jarvis://pair?host={quote(host)}&port={cfg.PORT}"
+    # The Host header carries the port the server is actually listening on
+    # (start.py --port overrides cfg.PORT), so split it instead of appending a
+    # second, possibly stale, port.
+    target = urlsplit(f"//{request.headers.get('host') or f'{cfg.HOST}:{cfg.PORT}'}")
+    host = target.hostname or cfg.HOST
+    port = target.port or cfg.PORT
+    if ":" in host:
+        host = f"[{host}]"
+    uri = (f"jarvis://pair?host={quote(host)}&port={port}"
            f"&code={data['code']}&name={quote(device_name)}")
     png = None
     try:
@@ -931,6 +1129,234 @@ async def owner_authorize(req: GatewayRequest, request: Request):
         derived_action=not req.action,
     )
     return decision
+
+
+# ---------------------------------------------------------------------------
+# device hub and shared tasks
+# ---------------------------------------------------------------------------
+def _caller_device(request: Request) -> Optional[str]:
+    session = getattr(request.state, "device", None) or {}
+    return session.get("device_name")
+
+
+def _local_request(request: Request) -> bool:
+    return bool(getattr(request.state, "local", False))
+
+
+@app.get("/api/hub/status")
+async def hub_status_view():
+    return {"hub": device_hub.status(), "tasks": task_engine.status()}
+
+
+@app.get("/api/hub/devices")
+async def hub_devices_view():
+    return {"devices": device_hub.devices()}
+
+
+@app.post("/api/hub/heartbeat")
+async def hub_heartbeat(request: Request):
+    name = _caller_device(request) or cfg.LOCAL_DEVICE_NAME
+    try:
+        return {"device": device_hub.heartbeat(name)}
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/hub/command")
+async def hub_send_command(req: HubCommandRequest, request: Request):
+    local = _local_request(request)
+    caller = _caller_device(request)
+    text = (req.text or "").strip()
+    risk_action = text if text and req.action in ("command", "text") else req.action
+    decision = await asyncio.to_thread(
+        owner_gateway.authorize, risk_action,
+        source="ui" if local else "mobile",
+        device=caller, local=local,
+        params={**req.params, **({"text": text} if text else {})},
+        confirm=req.confirm, pin=req.pin, nonce=req.nonce,
+        text=text, ip=_client_ip(request),
+        derived_action=bool(text and req.action in ("command", "text")),
+    )
+    if decision["verdict"] == "denied":
+        raise HTTPException(403, {"verdict": "denied", "reason": decision["reason"],
+                                  "risk": decision["risk"], "device": decision["device"]})
+    if decision["verdict"] != "allow":
+        raise HTTPException(409, decision)
+    try:
+        command = device_hub.send(
+            req.device, req.action, req.params, req.ttl, req.idempotency_key,
+            requested_by=caller or ("laptop" if local else "owner"),
+            risk=decision.get("risk") or "low")
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"command": command, "gateway": decision}
+
+
+@app.post("/api/hub/notify")
+async def hub_notify(req: HubNotifyRequest, request: Request):
+    local = _local_request(request)
+    caller = _caller_device(request)
+    decision = await asyncio.to_thread(
+        owner_gateway.authorize, "notify", source="ui" if local else "mobile",
+        device=caller, local=local, params={"title": req.title, "text": req.text},
+        ip=_client_ip(request), derived_action=False)
+    if decision["verdict"] != "allow":
+        raise HTTPException(409, decision)
+    try:
+        command = device_hub.notify(req.device, req.title, req.text)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"command": command, "gateway": decision}
+
+
+@app.get("/api/hub/commands")
+async def hub_commands_view(device: Optional[str] = None, state: Optional[str] = None,
+                            limit: int = 50):
+    return {"commands": device_hub.commands(device=device, state=state, limit=limit)}
+
+
+def _own_command(command_id: str, request: Request) -> dict:
+    command = device_hub.command(command_id)
+    if command is None:
+        raise HTTPException(404, "Unknown command.")
+    caller = _caller_device(request)
+    if not _local_request(request) and caller and caller != command["device"]:
+        raise HTTPException(403, "This command belongs to another device.")
+    return command
+
+
+@app.post("/api/hub/commands/{command_id}/cancel")
+async def hub_cancel_command(command_id: str, request: Request,
+                             reason: str = "cancelled by owner"):
+    _own_command(command_id, request)
+    return {"command": device_hub.cancel(command_id, reason)}
+
+
+@app.post("/api/hub/commands/{command_id}/ack")
+async def hub_ack_command(command_id: str, request: Request):
+    command = _own_command(command_id, request)
+    return {"command": device_hub.ack(command_id, command["device"])}
+
+
+@app.post("/api/hub/commands/{command_id}/result")
+async def hub_result_command(command_id: str, req: HubResultRequest, request: Request):
+    command = _own_command(command_id, request)
+    result = device_hub.finish(command_id, req.ok, req.result, req.error,
+                               device=command["device"])
+    return {"command": result}
+
+
+@app.get("/api/hub/tasks")
+async def hub_tasks_view(status: Optional[str] = None, limit: int = 50):
+    return {"tasks": task_engine.tasks(status=status, limit=limit),
+            "summary": task_engine.status()}
+
+
+@app.post("/api/hub/tasks")
+async def hub_task_create(req: HubTaskRequest, request: Request):
+    local = _local_request(request)
+    caller = _caller_device(request)
+    decision = await asyncio.to_thread(
+        owner_gateway.authorize, "task", source="ui" if local else "mobile",
+        device=caller, local=local, params={"title": req.title},
+        confirm=req.confirm, pin=req.pin, nonce=req.nonce, text=req.title,
+        ip=_client_ip(request), derived_action=True)
+    if decision["verdict"] == "denied":
+        raise HTTPException(403, {"verdict": "denied", "reason": decision["reason"]})
+    if decision["verdict"] != "allow":
+        raise HTTPException(409, decision)
+    try:
+        task = task_engine.create(req.title, origin=req.origin or caller or "",
+                                  target=req.target, priority=req.priority,
+                                  permissions=req.permissions, plan=req.plan)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    return {"task": task, "gateway": decision}
+
+
+def _task_of(task_id: str, request: Request) -> dict:
+    try:
+        task = task_engine.task(task_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    caller = _caller_device(request)
+    if not _local_request(request) and caller and caller not in (task["origin"],
+                                                                 task["target"]):
+        raise HTTPException(403, "This task belongs to another device.")
+    return task
+
+
+@app.get("/api/hub/tasks/{task_id}")
+async def hub_task_view(task_id: str, request: Request):
+    task = _task_of(task_id, request)
+    return {"task": task, "events": task_engine.events(task_id)}
+
+
+@app.post("/api/hub/tasks/{task_id}/status")
+async def hub_task_status(task_id: str, req: HubTaskStatusRequest, request: Request):
+    _task_of(task_id, request)
+    try:
+        task = task_engine.transition(task_id, req.state, req.message, req.result,
+                                      req.error, req.progress)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"task": task}
+
+
+@app.post("/api/hub/tasks/{task_id}/checkpoint")
+async def hub_task_checkpoint(task_id: str, req: HubCheckpointRequest,
+                              request: Request):
+    _task_of(task_id, request)
+    try:
+        task = task_engine.checkpoint(task_id, req.label, req.progress, req.data)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"task": task}
+
+
+@app.post("/api/hub/tasks/{task_id}/cancel")
+async def hub_task_cancel(task_id: str, request: Request, reason: str = ""):
+    _task_of(task_id, request)
+    return {"task": task_engine.cancel(task_id, reason)}
+
+
+@app.post("/api/hub/tasks/{task_id}/resume")
+async def hub_task_resume(task_id: str, request: Request):
+    _task_of(task_id, request)
+    try:
+        return {"task": task_engine.resume(task_id)}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/hub/tasks/{task_id}/retry")
+async def hub_task_retry(task_id: str, request: Request):
+    _task_of(task_id, request)
+    try:
+        return {"task": task_engine.retry(task_id)}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/hub/tasks/{task_id}/reassign")
+async def hub_task_reassign(task_id: str, req: HubReassignRequest, request: Request):
+    _task_of(task_id, request)
+    try:
+        return {"task": task_engine.reassign(task_id, req.target)}
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/hub/tasks/{task_id}/events")
+async def hub_task_events(task_id: str, request: Request, limit: int = 100):
+    _task_of(task_id, request)
+    return {"events": task_engine.events(task_id, limit)}
 
 
 @app.get("/system-stats")

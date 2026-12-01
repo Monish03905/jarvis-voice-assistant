@@ -15,7 +15,7 @@ from config import DB_PATH
 
 _LOCK = threading.RLock()
 _INITIALISED = False
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _FTS_READY = False
 
 SCHEMA = """
@@ -420,6 +420,66 @@ CREATE TABLE IF NOT EXISTS gateway_nonces (
     expires_at TEXT NOT NULL,
     used INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS hub_devices (
+    name TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'phone',
+    capabilities TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'offline',
+    platform TEXT,
+    app_version TEXT,
+    last_seen TEXT,
+    connected_at TEXT
+);
+CREATE TABLE IF NOT EXISTS hub_commands (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    command_id TEXT NOT NULL UNIQUE,
+    device TEXT NOT NULL,
+    action TEXT NOT NULL,
+    params TEXT NOT NULL DEFAULT '{}',
+    state TEXT NOT NULL DEFAULT 'queued',
+    risk TEXT NOT NULL DEFAULT 'low',
+    requested_by TEXT,
+    idempotency_key TEXT UNIQUE,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    delivered_at TEXT,
+    acked_at TEXT,
+    finished_at TEXT,
+    result TEXT,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_hub_commands_device ON hub_commands(device, state);
+CREATE INDEX IF NOT EXISTS idx_hub_commands_state ON hub_commands(state, created_at DESC);
+CREATE TABLE IF NOT EXISTS hub_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT 'laptop',
+    target TEXT NOT NULL DEFAULT 'laptop',
+    status TEXT NOT NULL DEFAULT 'CREATED',
+    priority INTEGER NOT NULL DEFAULT 2,
+    permissions TEXT NOT NULL DEFAULT '[]',
+    plan TEXT NOT NULL DEFAULT '[]',
+    progress INTEGER NOT NULL DEFAULT 0,
+    checkpoints TEXT NOT NULL DEFAULT '[]',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    result TEXT,
+    error TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hub_tasks_status ON hub_tasks(status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS hub_task_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    progress INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hub_events_task ON hub_task_events(task_id, id);
 """
 
 _FTS_SCHEMA = """
