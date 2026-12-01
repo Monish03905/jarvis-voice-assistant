@@ -151,6 +151,20 @@ class ParserTests(unittest.TestCase):
             self.assertIn("three", snippet["code"])
             self.assertIsNone(debug_engine._snippet(root, "C:/elsewhere/file.py:3"))
 
+    def test_snippet_accepts_an_unresolved_root(self):
+        # Windows can hand back paths via 8.3 short names (e.g. RUNNER~1) that
+        # resolve() expands; the containment check must compare like with like.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            target = root / "pkg" / "mod.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("a\nb\nc\n", encoding="utf-8")
+            unresolved = root / "pkg" / ".."
+            snippet = debug_engine._snippet(unresolved, f"{target}:2")
+            self.assertIsNotNone(snippet)
+            self.assertEqual(snippet["path"], "pkg/mod.py")
+            self.assertIn("b", snippet["code"])
+
 
 class DiagnoseTests(_Isolated):
     def test_diagnose_persists_a_run_with_snippets(self):

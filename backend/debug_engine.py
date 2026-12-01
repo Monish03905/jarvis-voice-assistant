@@ -228,11 +228,14 @@ def _snippet(project: Path, location: Optional[str], context: int = 3) -> Option
         return None
     if not path.is_absolute():
         path = project / raw
+    # Compare against the resolved root: on Windows the caller's path may use
+    # an 8.3 short name (e.g. RUNNER~1) that resolve() expands.
     try:
+        root = project.resolve()
         path = path.resolve()
     except OSError:
         return None
-    if path != project and project not in path.parents:
+    if path != root and root not in path.parents:
         return None
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -244,7 +247,7 @@ def _snippet(project: Path, location: Optional[str], context: int = 3) -> Option
     start, end = max(1, line - context), min(len(lines), line + context)
     code = "\n".join(f"{number:>4} | {lines[number - 1]}"
                      for number in range(start, end + 1))
-    return {"path": path.relative_to(project).as_posix(), "line": line, "code": code}
+    return {"path": path.relative_to(root).as_posix(), "line": line, "code": code}
 
 
 def _context(project: Path, limit: int = 40) -> str:
@@ -363,8 +366,10 @@ def _resolve(project: Path, raw: str) -> Path:
     if any(part in _BLOCKED_PARTS for part in parts[:-1]) \
             or parts[-1] in _BLOCKED_NAMES or parts[-1].startswith(".env"):
         raise ValueError(f"{'/'.join(parts)} is protected.")
+    # Resolve the root too; on Windows the caller may pass an 8.3 short path.
+    root = project.resolve()
     target = (project / Path(*parts)).resolve()
-    if target != project and project not in target.parents:
+    if target != root and root not in target.parents:
         raise ValueError(f"'{raw}' escapes the project.")
     return target
 
@@ -375,11 +380,12 @@ def _validate_edits(project: Path, edits: Any) -> list[dict]:
     if len(edits) > cfg.EVOLUTION_MAX_FILES:
         raise ValueError(f"Too many files; the limit is {cfg.EVOLUTION_MAX_FILES}.")
     limit = _MAX_FILE_KB * 1024
+    root = project.resolve()
     clean: list[dict] = []
     for raw in edits:
         if not isinstance(raw, dict):
             raise ValueError("Each edit must be an object.")
-        target = _resolve(project, raw.get("path", ""))
+        target = _resolve(root, raw.get("path", ""))
         content = raw.get("content")
         if not isinstance(content, str) or not content.strip():
             raise ValueError(f"Edit for {raw.get('path')} is empty.")
@@ -388,7 +394,7 @@ def _validate_edits(project: Path, edits: Any) -> list[dict]:
         exists = target.is_file()
         original = target.read_text(encoding="utf-8", errors="replace") if exists else None
         clean.append({
-            "path": target.relative_to(project).as_posix(),
+            "path": target.relative_to(root).as_posix(),
             "content": content,
             "original": original,
             "existed": exists,
