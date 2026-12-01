@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">JARVIS</string>
+    <string name="mic_channel_name">Microphone</string>
+    <string name="mic_channel_description">Shown while JARVIS records a voice sample</string>
+    <string name="hub_channel_name">JARVIS alerts</string>
+    <string name="hub_channel_description">Task updates and messages from your laptop</string>
+</resources>

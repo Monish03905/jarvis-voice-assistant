@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The laptop speaks HTTP with bearer-token auth on your private LAN (or an
+  HTTPS tunnel such as Tailscale). Android blocks cleartext by default, so it
+  is enabled here for local-network use only. Do not port-forward the laptop
+  API to the public internet; use an encrypted tunnel instead.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
