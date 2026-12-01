@@ -349,6 +349,24 @@ CREATE TABLE IF NOT EXISTS factory_jobs (
     updated_at TEXT NOT NULL,
     cancel_requested INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS software_builds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT '',
+    progress INTEGER NOT NULL DEFAULT 0,
+    spec TEXT NOT NULL DEFAULT '{}',
+    stages TEXT NOT NULL DEFAULT '[]',
+    tests TEXT,
+    report TEXT,
+    url TEXT,
+    port INTEGER,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 _FTS_SCHEMA = """

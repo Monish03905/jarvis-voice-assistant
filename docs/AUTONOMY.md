@@ -104,3 +104,10 @@ entry then reports `needs_setup`.
   cannot add dependencies; proposals that need either must be done by hand.
 - Factory quality depends on the active model; small local models produce
   smaller, more careful changes than cloud models.
+
+## Building brand-new apps
+
+This page covers editing projects and JARVIS itself. To generate a complete new
+application from one sentence (spec, backend, frontend, migration, tests,
+deployment files and a live preview), see
+[docs/SOFTWARE_FACTORY.md](SOFTWARE_FACTORY.md).

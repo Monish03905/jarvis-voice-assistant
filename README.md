@@ -45,6 +45,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Keys and accounts](#keys-and-accounts)
 - [Offline mode and local brains](#offline-mode-and-local-brains)
 - [Agents, self-evolution and the coding factory](#agents-self-evolution-and-the-coding-factory)
+- [Software factory](#software-factory)
 - [Email accounts](#email-accounts)
 - [Browser automation and phone](#browser-automation-and-phone)
 - [API surface](#api-surface)
@@ -461,6 +462,35 @@ EVOLUTION_ENABLED=true
 FACTORY_ENABLED=true
 ```
 
+## Software factory
+
+The coding factory edits projects that already exist. The **software factory**
+builds a complete one from a single sentence: spec, architecture, backend,
+frontend, database migration, tests, documentation and deployment files. Every
+stage is verified for real — the app is started, hit over HTTP, its test suite
+runs, and the generated code is scanned for common security mistakes.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/software/builds \
+  -H "Content-Type: application/json" \
+  -d '{"goal":"build an expense manager with login, dashboard and records","confirm":true}'
+```
+
+Open <http://127.0.0.1:8000/software> for stage-by-stage progress, cancellation,
+and an in-page preview of the finished app. Builds land in
+`data/software/<slug>/`; deployment is prepared but never executed. Known
+domains (expense, task, contact, inventory, note, booking) use curated presets,
+so a build succeeds offline; when a brain is online it tailors the entity and
+fields first.
+
+```ini
+SOFTWARE_ENABLED=true
+SOFTWARE_MAX_FIX_ROUNDS=2
+SOFTWARE_RUN_TIMEOUT=120
+```
+
+Guide and limits: [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md).
+
 ## Email accounts
 
 Use the local linker; it hides the password, tests IMAP + SMTP, and writes only to the git-ignored `.env`:
@@ -620,7 +650,7 @@ Known limitations: UI Automation and web automation can break when Windows apps 
 
 Logs: `logs/jarvis.log`. Data: `data/jarvis.db`, `data/voiceprint.npy`, `data/reports/`.
 
-Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md) for building complete apps from one goal, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
 
 ## Credits
 

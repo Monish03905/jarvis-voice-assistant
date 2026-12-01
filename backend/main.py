@@ -21,7 +21,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 import config as cfg
 import backend.db as db
-from backend import agents, autonomy, capabilities, coding_factory, evolution, mcp_client, memory, plugins, scheduler
+from backend import agents, autonomy, capabilities, coding_factory, evolution, mcp_client, memory, plugins, scheduler, software_factory
 from backend.agent import JarvisAgent
 from backend.brain import brain
 from backend.skills import browser, knowledge, news, phone, updater
@@ -284,6 +284,11 @@ class FactoryJobRequest(BaseModel):
     goal: str = ""
     project: str = "."
     max_iterations: Optional[int] = None
+    confirm: bool = False
+
+
+class SoftwareBuildRequest(BaseModel):
+    goal: str = ""
     confirm: bool = False
 
 
@@ -806,6 +811,61 @@ async def factory_job_cancel(job_id: int):
     if not coding_factory.request_cancel(job_id):
         raise HTTPException(409, "Job is missing or already finished.")
     return {"ok": True, "job": coding_factory.job(job_id)}
+
+
+# ---------------------------------------------------------------------------
+# software factory (full-stack project builder)
+# ---------------------------------------------------------------------------
+@app.get("/software", response_class=HTMLResponse)
+async def software_page():
+    if not cfg.SOFTWARE_ENABLED:
+        raise HTTPException(403, "The software factory is disabled (SOFTWARE_ENABLED=false).")
+    return HTMLResponse(software_factory.dashboard_html())
+
+
+@app.get("/api/software/builds")
+async def software_builds(limit: int = 20):
+    return {"enabled": cfg.SOFTWARE_ENABLED, "builds": software_factory.builds(limit)}
+
+
+@app.post("/api/software/builds")
+async def software_start(req: SoftwareBuildRequest):
+    if not cfg.SOFTWARE_ENABLED:
+        raise HTTPException(403, "The software factory is disabled (SOFTWARE_ENABLED=false).")
+    if not req.confirm:
+        raise HTTPException(409, "Starting a build needs confirm=true.")
+    result = software_factory.start(req.goal)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "Could not start the build."))
+    return result
+
+
+@app.get("/api/software/builds/{build_id}")
+async def software_build_view(build_id: int):
+    item = software_factory.build(build_id)
+    if item is None:
+        raise HTTPException(404, "Build not found.")
+    return item
+
+
+@app.post("/api/software/builds/{build_id}/cancel")
+async def software_build_cancel(build_id: int):
+    if not software_factory.request_cancel(build_id):
+        raise HTTPException(409, "Build is missing or already finished.")
+    return {"ok": True, "build": software_factory.build(build_id)}
+
+
+@app.post("/api/software/builds/{build_id}/preview")
+async def software_build_preview(build_id: int):
+    result = await asyncio.to_thread(software_factory.preview, build_id)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "Preview failed."))
+    return result
+
+
+@app.post("/api/software/builds/{build_id}/preview/stop")
+async def software_build_preview_stop(build_id: int):
+    return await asyncio.to_thread(software_factory.stop_preview, build_id)
 
 
 # ---------------------------------------------------------------------------

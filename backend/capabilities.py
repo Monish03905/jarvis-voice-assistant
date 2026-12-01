@@ -282,6 +282,10 @@ def _entries() -> list[Capability]:
     add("factory", "Coding factory", "Autonomy", _autonomy_status(
         cfg.FACTORY_ENABLED, "FACTORY_ENABLED", "backend/coding_factory.py",
         "Plan-edit-test-fix loop on sandboxed projects; never edits own source."))
+    add("software_factory", "Software factory", "Autonomy", _autonomy_status(
+        cfg.SOFTWARE_ENABLED, "SOFTWARE_ENABLED", "backend/software_factory.py",
+        "Builds a complete FastAPI + SQLite app from one goal, runs it, tests it "
+        "and prepares deployment files. Preview at /software."))
 
     # Security and operations -------------------------------------------
     add("audit", "Security audit log", "Security", _module_status(

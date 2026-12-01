@@ -195,6 +195,14 @@ FACTORY_ENABLED = _env_bool("FACTORY_ENABLED", True)
 FACTORY_MAX_ITERATIONS = max(1, min(_env_int("FACTORY_MAX_ITERATIONS", 3), 5))
 FACTORY_STEP_TIMEOUT = max(30, _env_int("FACTORY_STEP_TIMEOUT", 600))
 
+# ------------------------------------------------------- software factory
+# Builds complete runnable projects (not edits to existing ones). Generated
+# projects live under DATA_DIR/software; nothing is deployed automatically.
+SOFTWARE_ENABLED = _env_bool("SOFTWARE_ENABLED", True)
+SOFTWARE_DIR = Path(_env("SOFTWARE_DIR", str(DATA_DIR / "software")))
+SOFTWARE_MAX_FIX_ROUNDS = max(0, min(_env_int("SOFTWARE_MAX_FIX_ROUNDS", 2), 4))
+SOFTWARE_RUN_TIMEOUT = max(30, _env_int("SOFTWARE_RUN_TIMEOUT", 120))
+
 # ---------------------------------------------------------------- calendar
 CALENDAR_ICS_URL = _env("CALENDAR_ICS_URL")
 CALENDAR_ICS_PATHS = _env("CALENDAR_ICS_PATHS", "")

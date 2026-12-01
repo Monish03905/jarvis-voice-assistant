@@ -155,6 +155,20 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 - [x] `docs/AUTONOMY.md` with endpoints, limits and safety model
 - [ ] HUD panels for agents, evolution and factory (API is ready; HUD 3.0 work)
 
+## Phase 20 — Autonomous software factory
+
+- [x] One-goal builds through a fixed pipeline: spec → architecture → code generation → dependency check → app start → tests → security scan → latency check → docs → deployment files
+- [x] Generated app is complete and runnable: FastAPI + SQLite, PBKDF2 auth and signed tokens, per-user CRUD, summary dashboard, SQL migration, vanilla-JS frontend, unittest suite, Dockerfile and README
+- [x] Deterministic domain presets (expense, task, contact, inventory, note, booking) keep builds working offline; model tailoring is used only while a brain is online
+- [x] Real verification: the app is spawned on a loopback port and hit over HTTP, the generated tests run, the code is scanned for eval/exec/shell/hardcoded secrets, and health latency is measured
+- [x] Persistence in `software_builds` with per-stage status/progress, cancellation, preview and preview-stop endpoints, and the `/software` factory page
+- [x] `SOFTWARE_ENABLED`, `SOFTWARE_MAX_FIX_ROUNDS`, `SOFTWARE_RUN_TIMEOUT`, `SOFTWARE_DIR` and a `software_factory` capability entry
+- [x] 9 new offline tests (140 total) covering spec parsing, token-free rendering, full build, generated tests, security scan and preview
+- [x] `docs/SOFTWARE_FACTORY.md` with endpoints, safety model and honest limits
+- [ ] Browser-driven end-to-end verification (HTTP plus the generated API suite today)
+- [ ] Deployment execution and rollback (files are prepared and validated only)
+- [ ] Component frontend option (React) for richer generated UIs
+
 ---
 
 ## User-side setup still pending
