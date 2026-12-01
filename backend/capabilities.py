@@ -286,6 +286,13 @@ def _entries() -> list[Capability]:
         cfg.SOFTWARE_ENABLED, "SOFTWARE_ENABLED", "backend/software_factory.py",
         "Builds a complete FastAPI + SQLite app from one goal, runs it, tests it "
         "and prepares deployment files. Preview at /software."))
+    add("debug_engine", "Debugging and testing engine", "Autonomy", _autonomy_status(
+        cfg.DEBUG_ENABLED, "DEBUG_ENABLED", "backend/debug_engine.py",
+        "Parses test failures into a diagnosis, locates the failing code and "
+        "repairs projects, rolling back anything unverified."))
+    add("skill_versions", "Skill version snapshots", "Autonomy", _autonomy_status(
+        cfg.SKILL_VERSIONING, "SKILL_VERSIONING", "backend/skill_versions.py",
+        "Snapshots every skill module with history, diffs and guarded restores."))
 
     # Security and operations -------------------------------------------
     add("audit", "Security audit log", "Security", _module_status(

@@ -10,12 +10,13 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 import config as cfg
-from backend import db
+from backend import db, skill_versions
 from backend.agents import extract_json
 from backend.brain import brain
 from backend.skills import devtools, security
@@ -127,6 +128,64 @@ def _build_diff(edits: list[dict]) -> str:
     return "".join(chunks)[:20000]
 
 
+# ------------------------------------------------------------------ isolation
+def _git(root: Path, args: list[str], timeout: int = 180) -> dict:
+    try:
+        proc = subprocess.run(["git", *args], cwd=str(root), capture_output=True,
+                              text=True, timeout=timeout, shell=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "output": str(exc)}
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return {"ok": proc.returncode == 0, "output": output[:2000]}
+
+
+def _worktree_dir(proposal_id: int) -> Path:
+    folder = Path(cfg.DATA_DIR) / "worktrees"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return folder / f"evolution-{proposal_id}-{stamp}"
+
+
+def _write_live(root: Path, edits: list[dict]) -> None:
+    for edit in edits:
+        target = root / edit["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(edit["content"], encoding="utf-8")
+
+
+def _verify_isolated(root: Path, edits: list[dict], proposal_id: int,
+                     tester: Optional[Tester]) -> dict:
+    """Test the patch in a throwaway git worktree; never touch live files."""
+    if not cfg.EVOLUTION_ISOLATE:
+        return {"used": False, "reason": "EVOLUTION_ISOLATE=false"}
+    if not (root / ".git").exists():
+        return {"used": False, "reason": "not a git repository"}
+    status = _git(root, ["status", "--porcelain"])
+    if not status["ok"]:
+        return {"used": False, "reason": "git status failed"}
+    if status["output"]:
+        return {"used": False, "reason": "uncommitted changes; verified directly"}
+    path = _worktree_dir(proposal_id)
+    added = _git(root, ["worktree", "add", "--detach", str(path), "HEAD"])
+    if not added["ok"]:
+        return {"used": False, "reason": f"worktree add failed: {added['output'][:300]}"}
+    try:
+        _write_live(path, edits)
+        interpreter = devtools.python_for(str(root))
+        run = tester or (lambda target: devtools.test_result(
+            str(target), python=interpreter))
+        result = run(path) or {"ok": False, "output": "The test runner returned nothing."}
+        return {"used": True, "ok": bool(result.get("ok")),
+                "code": result.get("code"), "command": result.get("command", ""),
+                "output": str(result.get("output") or "")[:4000],
+                "worktree": str(path)}
+    finally:
+        removed = _git(root, ["worktree", "remove", "--force", str(path)], timeout=120)
+        if not removed["ok"]:
+            log.warning("worktree cleanup failed: %s", removed["output"])
+            _git(root, ["worktree", "prune"], timeout=60)
+
+
 # ------------------------------------------------------------------ storage
 def _row(row: Any) -> dict:
     item = dict(row)
@@ -227,16 +286,34 @@ def apply(proposal_id: int, confirm: bool = False, run_tests: bool = True,
     archive: Optional[Path] = None
     if backup:
         archive = devtools.backup_archive(str(base), "pre-evolution")
+    isolation: dict = {"used": False, "reason": "tests skipped"}
+    result: dict = {"ok": True, "code": 0, "command": "", "output": "Tests skipped."}
+    wrote_live = False
     try:
-        for edit in edits:
-            target = base / edit["path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(edit["content"], encoding="utf-8")
-        result = {"ok": True, "code": 0, "command": "", "output": "Tests skipped."}
         if run_tests:
-            result = (tester or (lambda path: devtools.test_result(str(path))))(base)
+            isolation = _verify_isolated(base, edits, proposal_id, tester)
+        if isolation.get("used") and not isolation.get("ok"):
+            result = {
+                "ok": False,
+                "code": isolation.get("code") or 1,
+                "command": isolation.get("command") or "isolated worktree",
+                "output": isolation.get("output") or "The isolated test run failed.",
+            }
+        else:
+            _write_live(base, edits)
+            wrote_live = True
+            if isolation.get("used"):
+                result = {
+                    "ok": True, "code": 0,
+                    "command": isolation.get("command") or "isolated worktree",
+                    "output": ("Verified in an isolated git worktree.\n"
+                               + (isolation.get("output") or "")),
+                }
+            elif run_tests:
+                result = (tester or (lambda path: devtools.test_result(str(path))))(base)
     except Exception:
-        _restore(base, edits)
+        if wrote_live:
+            _restore(base, edits)
         _update(proposal_id, status="rolled_back",
                 tests_output="Apply failed before tests; files restored.")
         security.audit("evolution_apply", "critical", status="failed",
@@ -245,18 +322,30 @@ def apply(proposal_id: int, confirm: bool = False, run_tests: bool = True,
     ok = bool(result.get("ok"))
     output = str(result.get("output") or "")[:4000]
     if not ok and run_tests:
-        _restore(base, edits)
+        if wrote_live:
+            _restore(base, edits)
+        if isolation.get("used"):
+            output = "Isolated worktree tests failed; live files untouched.\n" + output
         _update(proposal_id, status="rolled_back", tests_ok=0, tests_output=output,
                 backup=str(archive) if archive else None)
     else:
         _update(proposal_id, status="applied", tests_ok=int(ok) if run_tests else None,
                 tests_output=output, backup=str(archive) if archive else None)
+        if wrote_live and cfg.SKILL_VERSIONING \
+                and any(edit["path"].startswith("backend/skills/") for edit in edits):
+            try:
+                skill_versions.snapshot(f"evolution-{proposal_id}", base=base)
+            except Exception as exc:
+                log.warning("skill snapshot after evolution %s failed: %s",
+                            proposal_id, exc)
     security.audit("evolution_apply", "critical",
                    status="ok" if ok or not run_tests else "rolled_back",
                    target=str(proposal_id),
                    detail={"files": [e["path"] for e in edits],
+                           "isolation": isolation.get("reason") or "worktree",
                            "tests": ok if run_tests else "skipped"})
     return {"ok": ok or not run_tests, "rolled_back": not ok and run_tests,
+            "isolation": isolation,
             "tests": {"ok": ok, "output": output},
             "proposal": proposal(proposal_id)}
 

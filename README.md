@@ -46,6 +46,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Offline mode and local brains](#offline-mode-and-local-brains)
 - [Agents, self-evolution and the coding factory](#agents-self-evolution-and-the-coding-factory)
 - [Software factory](#software-factory)
+- [Debugging engine and skill versioning](#debugging-engine-and-skill-versioning)
 - [Email accounts](#email-accounts)
 - [Browser automation and phone](#browser-automation-and-phone)
 - [API surface](#api-surface)
@@ -440,7 +441,7 @@ curl -X POST http://127.0.0.1:8000/api/agents/delegate \
   -d '{"goal": "Add rate limiting to the research endpoint"}'
 ```
 
-**Self-evolution** — JARVIS proposes patches to its own code, you review the diff, and applying requires `confirm: true`. Paths are whitelisted (`backend/`, `tests/`, `docs/`), credentials and security code are refused, the project is backed up, and a failing test run rolls the change back automatically.
+**Self-evolution** — JARVIS proposes patches to its own code, you review the diff, and applying requires `confirm: true`. Paths are whitelisted (`backend/`, `tests/`, `docs/`), credentials and security code are refused, the project is backed up, and a failing test run rolls the change back automatically. On a clean git repository the patch is first tested in a throwaway worktree; only a green isolated run reaches the live files, and changes under `backend/skills/` record a skill snapshot.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/evolution/proposals -d '{"goal":"..."}'
@@ -490,6 +491,38 @@ SOFTWARE_RUN_TIMEOUT=120
 ```
 
 Guide and limits: [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md).
+
+## Debugging engine and skill versioning
+
+**Diagnose** a project's red tests without changing anything. The engine parses unittest/pytest output into the failing test, exception type, `file:line`, a numbered snippet, a category (import, assertion, syntax, value, timeout, filesystem, network) and a fix hint, then stores the run in SQLite.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/debug/diagnose \
+  -H "Content-Type: application/json" -d '{"project":"C:/dev/my-app"}'
+curl -X POST http://127.0.0.1:8000/api/debug/repair \
+  -H "Content-Type: application/json" \
+  -d '{"project":"C:/dev/my-app","confirm":true,"max_rounds":2}'
+```
+
+**Repair** spends bounded rounds on whole-file fixes, replays the suite, and restores every touched file if it ends red. It refuses JARVIS's own source (that is the evolution flow) and reports `needs_model` instead of guessing when no brain is online.
+
+**Skill versioning** snapshots every module under `backend/skills/` with SHA-256 and full content. History, drift, diffs and guarded restores are available at `/api/skills/versions`; a restore needs `confirm: true`, takes a backup, runs the suite and rolls back on failure. The security module is never restored from a snapshot.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/skills/versions -d '{"label":"before refactor"}'
+curl -X POST http://127.0.0.1:8000/api/skills/versions/1/restore \
+  -H "Content-Type: application/json" \
+  -d '{"skill":"backend/skills/research.py","confirm":true,"run_tests":true}'
+```
+
+```ini
+DEBUG_ENABLED=true
+DEBUG_MAX_FIX_ROUNDS=2
+SKILL_VERSIONING=true
+EVOLUTION_ISOLATE=true
+```
+
+Guide and limits: [docs/DEBUGGING.md](docs/DEBUGGING.md).
 
 ## Email accounts
 
@@ -650,7 +683,7 @@ Known limitations: UI Automation and web automation can break when Windows apps 
 
 Logs: `logs/jarvis.log`. Data: `data/jarvis.db`, `data/voiceprint.npy`, `data/reports/`.
 
-Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md) for building complete apps from one goal, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md) for building complete apps from one goal, [docs/DEBUGGING.md](docs/DEBUGGING.md) for the debugging engine and skill versioning, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
 
 ## Credits
 

@@ -107,14 +107,21 @@ def git(root: str | None, action: str = "status", message: str = "") -> str:
     return "Unknown git action. Use status, diff, log, add, commit or push."
 
 
-def test_result(root: str | None = None, runner: str = "auto") -> dict:
+def python_for(root: str | None = None) -> str:
+    """Interpreter that should run this project's tooling."""
+    return _python(Path(root) if root else Path("."))
+
+
+def test_result(root: str | None = None, runner: str = "auto",
+                python: str | None = None) -> dict:
     project = _project(root)
+    interpreter = python or _python(project)
     runner = (runner or "auto").lower()
     has_tests = (project / "tests").is_dir()
     if runner in {"auto", "unittest"} and has_tests:
-        return _run(project, [_python(project), "-m", "unittest", "discover", "-s", "tests"])
+        return _run(project, [interpreter, "-m", "unittest", "discover", "-s", "tests"])
     if runner in {"auto", "pytest"}:
-        return _run(project, [_python(project), "-m", "pytest", "-q"])
+        return _run(project, [interpreter, "-m", "pytest", "-q"])
     return {"ok": False, "code": -1, "command": runner,
             "output": "Unknown test runner."}
 

@@ -203,6 +203,12 @@ SOFTWARE_DIR = Path(_env("SOFTWARE_DIR", str(DATA_DIR / "software")))
 SOFTWARE_MAX_FIX_ROUNDS = max(0, min(_env_int("SOFTWARE_MAX_FIX_ROUNDS", 2), 4))
 SOFTWARE_RUN_TIMEOUT = max(30, _env_int("SOFTWARE_RUN_TIMEOUT", 120))
 
+# ------------------------------------------------- debug / self-improvement
+DEBUG_ENABLED = _env_bool("DEBUG_ENABLED", True)
+DEBUG_MAX_FIX_ROUNDS = max(0, min(_env_int("DEBUG_MAX_FIX_ROUNDS", 2), 4))
+EVOLUTION_ISOLATE = _env_bool("EVOLUTION_ISOLATE", True)
+SKILL_VERSIONING = _env_bool("SKILL_VERSIONING", True)
+
 # ---------------------------------------------------------------- calendar
 CALENDAR_ICS_URL = _env("CALENDAR_ICS_URL")
 CALENDAR_ICS_PATHS = _env("CALENDAR_ICS_PATHS", "")

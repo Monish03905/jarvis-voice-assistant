@@ -169,6 +169,20 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 - [ ] Deployment execution and rollback (files are prepared and validated only)
 - [ ] Component frontend option (React) for richer generated UIs
 
+## Phase 21 — Debugging engine and guarded self-improvement
+
+- [x] Failure parser for unittest/pytest output: failing test, exception type, message, `file:line`, numbered snippet, category and fix hint; unrecognised output never counts as green
+- [x] `POST /api/debug/diagnose` persists runs in `debug_runs`; `GET /api/debug/runs` and `/runs/{id}` expose history and reports
+- [x] `POST /api/debug/repair` with bounded model rounds, project backup, per-file rollback when the suite ends red, and a `needs_model` result instead of blind edits (`DEBUG_ENABLED`, `DEBUG_MAX_FIX_ROUNDS`)
+- [x] Self-evolution applies patches in a throwaway git worktree when the repo is clean, promotes only green runs, and falls back to in-place verification for non-git or dirty trees (`EVOLUTION_ISOLATE`)
+- [x] Skill versioning: SHA-256 + content snapshots of `backend/skills/`, drift and inter-snapshot diffs, guarded restore with backup, test run and automatic rollback, security module protected (`SKILL_VERSIONING`, `/api/skills/versions`)
+- [x] Successful evolution edits under `backend/skills/` record a labelled snapshot automatically
+- [x] New capabilities `debug_engine` and `skill_versions`; 20 new offline tests (160 total)
+- [x] `docs/DEBUGGING.md` plus updates to `docs/AUTONOMY.md`, README, operations table and `.env.example`
+- [ ] Browser-driven end-to-end verification for repairs (unit/API suites today)
+- [ ] AST/symbol-level repair instead of model whole-file rewrites
+- [ ] Skill snapshots for plugins and the frontend build, beyond `backend/skills/`
+
 ---
 
 ## User-side setup still pending

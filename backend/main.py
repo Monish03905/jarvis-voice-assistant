@@ -21,7 +21,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 import config as cfg
 import backend.db as db
-from backend import agents, autonomy, capabilities, coding_factory, evolution, mcp_client, memory, plugins, scheduler, software_factory
+from backend import agents, autonomy, capabilities, coding_factory, debug_engine, evolution, mcp_client, memory, plugins, scheduler, skill_versions, software_factory
 from backend.agent import JarvisAgent
 from backend.brain import brain
 from backend.skills import browser, knowledge, news, phone, updater
@@ -290,6 +290,26 @@ class FactoryJobRequest(BaseModel):
 class SoftwareBuildRequest(BaseModel):
     goal: str = ""
     confirm: bool = False
+
+
+class DebugRequest(BaseModel):
+    project: str = "."
+
+
+class DebugRepairRequest(BaseModel):
+    project: str = "."
+    confirm: bool = False
+    max_rounds: Optional[int] = None
+
+
+class SkillSnapshotRequest(BaseModel):
+    label: str = ""
+
+
+class SkillRestoreRequest(BaseModel):
+    skill: str = ""
+    confirm: bool = False
+    run_tests: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -866,6 +886,99 @@ async def software_build_preview(build_id: int):
 @app.post("/api/software/builds/{build_id}/preview/stop")
 async def software_build_preview_stop(build_id: int):
     return await asyncio.to_thread(software_factory.stop_preview, build_id)
+
+
+# ---------------------------------------------------------------------------
+# debugging engine / skill versioning
+# ---------------------------------------------------------------------------
+@app.get("/api/debug/runs")
+async def debug_runs(limit: int = 20):
+    return {"enabled": cfg.DEBUG_ENABLED, "runs": debug_engine.runs(limit)}
+
+
+@app.get("/api/debug/runs/{run_id}")
+async def debug_run_view(run_id: int):
+    item = debug_engine.run_record(run_id)
+    if item is None:
+        raise HTTPException(404, "Debug run not found.")
+    return item
+
+
+@app.post("/api/debug/diagnose")
+async def debug_diagnose(req: DebugRequest):
+    if not cfg.DEBUG_ENABLED:
+        raise HTTPException(403, "The debugging engine is disabled (DEBUG_ENABLED=false).")
+    try:
+        return await asyncio.to_thread(debug_engine.diagnose, req.project)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/debug/repair")
+async def debug_repair(req: DebugRepairRequest):
+    if not cfg.DEBUG_ENABLED:
+        raise HTTPException(403, "The debugging engine is disabled (DEBUG_ENABLED=false).")
+    if not req.confirm:
+        raise HTTPException(409, "Repairing a project needs confirm=true.")
+    try:
+        return await asyncio.to_thread(
+            debug_engine.repair, req.project, True, req.max_rounds)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/skills/versions")
+async def skill_versions_view(limit: int = 20):
+    return {"enabled": cfg.SKILL_VERSIONING, "snapshots": skill_versions.snapshots(limit)}
+
+
+@app.post("/api/skills/versions")
+async def skill_versions_create(req: SkillSnapshotRequest):
+    if not cfg.SKILL_VERSIONING:
+        raise HTTPException(403, "Skill versioning is disabled (SKILL_VERSIONING=false).")
+    try:
+        return await asyncio.to_thread(skill_versions.snapshot, req.label)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/skills/versions/{snapshot_id}")
+async def skill_versions_detail(snapshot_id: int):
+    try:
+        return await asyncio.to_thread(skill_versions.changes, snapshot_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.get("/api/skills/versions/{snapshot_id}/diff")
+async def skill_versions_diff(snapshot_id: int, skill: str):
+    try:
+        return {"skill": skill,
+                "diff": await asyncio.to_thread(
+                    skill_versions.diff, snapshot_id, skill)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/skills/versions/{snapshot_id}/restore")
+async def skill_versions_restore(snapshot_id: int, req: SkillRestoreRequest):
+    if not cfg.SKILL_VERSIONING:
+        raise HTTPException(403, "Skill versioning is disabled (SKILL_VERSIONING=false).")
+    if not req.confirm:
+        raise HTTPException(409, "Restoring skill files needs confirm=true.")
+    try:
+        return await asyncio.to_thread(
+            skill_versions.restore, snapshot_id, req.skill, True, req.run_tests)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 # ---------------------------------------------------------------------------
