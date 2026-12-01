@@ -1,0 +1,4 @@
+# Desktop shell extras (tray icon + image drawing).
+# The backend itself runs with requirements.txt only.
+pystray>=0.19
+pillow>=10.0
