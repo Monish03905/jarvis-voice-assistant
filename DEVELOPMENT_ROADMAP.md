@@ -194,10 +194,26 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 - [x] QR/URI pairing payload (`/api/pair/payload`) with optional QR PNG; device revocation already deletes sessions
 - [x] Three new capability entries (`owner_gateway`, `trusted_devices`, `emergency_lock`); 21 new offline tests (181 total)
 - [x] `docs/DEVICE_ECOSYSTEM.md` plus README, architecture, operations and `.env.example` updates
-- [ ] Windows desktop client (phase 3): installer, tray icon, autostart, HUD shell, model manager
-- [ ] Android companion (phase 4): Kotlin + Jetpack Compose, foreground microphone service, phone skills
+- [x] Windows desktop client (phase 3): `desktop/jarvis_tray.py` supervisor with tray, states, emergency lock, autostart and single-instance guard; installer `desktop/install.ps1`
+- [~] Android companion (phase 4): scaffolded in `android/` (Compose, Room, QR onboarding, biometric gate, visible foreground mic, server-side voice verify); not compiled or run on a device here
 - [x] Remote WebSocket clients need a paired trusted session, an unlocked gateway, and their commands pass through the same authorization pipeline
 - [ ] End-to-end encrypted transport beyond TLS plus a private tunnel (phase 5)
+
+## Phase 23 — Device hub, shared tasks and client applications (4.0)
+
+- [x] SQLite tables and config for `hub_devices`, `hub_commands`, `hub_tasks`, `hub_task_events`; additive migration on start-up
+- [x] `backend/device_hub.py`: trusted-device registry, TTL queue with idempotency keys, at-least-once delivery until ack, offline sweep, notifier hooks
+- [x] `backend/task_engine.py`: fixed state machine, checkpoints, events, cancel, pause-on-restart recovery, retry and reassign to trusted devices
+- [x] HTTP routes `/api/hub/*` plus WebSocket messages (`device.hello`, `hub.ready`, `hub.command`, `hub.result`, `task.event`) over the existing authenticated socket
+- [x] `POST /api/voice/verify`: phone WAV scored against the enrolled laptop voiceprint, with decode/length guards
+- [x] HUD **OPS → Devices** tab: hub summary, pairing QR, trusted list and shared tasks (`frontend/src/components/DevicePanel.jsx`)
+- [x] Windows tray supervisor (`desktop/jarvis_tray.py`, `install.ps1`, `uninstall.ps1`) with autostart, emergency lock and crash restart
+- [x] Android companion scaffold (`android/`): Kotlin 2.0, Compose, Room/KSP, OkHttp, CameraX + ML Kit QR, EncryptedSharedPreferences, biometric gate, foreground microphone service, nonce-carrying commands
+- [x] `qrcode[pil]` dependency for pairing PNGs; `docs/HUB.md`, README, operations and `.env.example` updates
+- [x] 11 new Python tests (219 total, including 9 desktop-app tests) and 4 JVM tests for pairing URI parsing
+- [ ] Compile and install the Android app on the Nothing Phone 2a Plus; verify camera, biometric, foreground service and hub loop on hardware
+- [ ] Verify the tray icon rendering on Windows hardware (logic covered by offline tests only)
+- [ ] End-to-end encrypted transport for LAN/tunnel use (TLS only today)
 
 ---
 

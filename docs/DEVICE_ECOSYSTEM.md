@@ -188,6 +188,25 @@ camera, notifications and calls require runtime permissions, and message
 sending must use approved integrations rather than hijacking the SMS app.
 Both clients must degrade to text commands when voice is unavailable.
 
+## JARVIS 4.0 — device hub, shared tasks and clients
+
+Phase 3–4 are now implemented as a scaffold on top of this gateway:
+
+- `backend/device_hub.py` registers trusted devices, queues commands with
+  idempotency keys and TTLs, delivers at-least-once until acked, and sweeps
+  heartbeats.
+- `backend/task_engine.py` provides the shared task state machine with
+  checkpoints, events, restart recovery and reassignment to trusted targets.
+- `desktop/jarvis_tray.py` is the Windows supervisor (single instance,
+  restart budget, autostart, emergency stop).
+- `android/` is the Kotlin + Jetpack Compose companion (QR pairing, biometric
+  gate, Room queue/dedup, foreground mic voice check, tasks).
+- The HUD Ops console has a **Devices** tab for pairing QR codes, hub state and
+  queued work.
+
+Full API, WebSocket protocol, configuration and honest limits:
+[docs/HUB.md](HUB.md).
+
 ## Honest limits
 
 * Voice is convenience-grade authentication; the code/PIN step is what makes
@@ -196,11 +215,15 @@ Both clients must degrade to text commands when voice is unavailable.
   own threshold; install `resemblyzer` for real use.
 * Pitch/consistency checks catch obvious enrollment poisoning, not a skilled
   mimic; they are an extra gate, not a biometric guarantee.
-* No native Windows installer or Android APK ships in this phase. The API,
-  trust list and gateway they need are ready.
+* The Android app in `android/` has not been compiled or run on a device in
+  this environment; the desktop tray code is offline-tested but the icon has
+  not been visually verified.
 * Voice commands inside the laptop process still use the in-process speaker
   gate and the agent's confirmation modal; the gateway governs HTTP and
   WebSocket callers, which is where a bypass would otherwise be possible.
 * WebSocket clients are checked for a paired trusted session and an unlocked
   gateway, and their `command` messages go through `authorize()`; event
   payloads themselves are not filtered per device.
+* Remote access is LAN HTTP plus bearer tokens or a user-managed tunnel; no
+  end-to-end encryption layer ships here and the control API must never be
+  port-forwarded.

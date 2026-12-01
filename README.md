@@ -14,7 +14,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 "Hey Jarvis"  →  voiceprint check  →  intent  →  action  →  spoken answer
 ```
 
-> **Status — work in progress.** The backend, skill modules, and React HUD are implemented, and text commands through the HUD or `POST /api/command` are the verified path. The voice pipeline (wake word → STT → speaker check) is implemented but still being validated on the development machine — expect rough edges there, and run the no-microphone check below first.
+> **Status — work in progress.** The backend, skill modules, and React HUD are implemented, and text commands through the HUD or `POST /api/command` are the verified path. The voice pipeline (wake word → STT → speaker check) is implemented but still being validated on the development machine — expect rough edges there, and run the no-microphone check below first. JARVIS **4.0** adds the owner gateway, a secure device hub with shared tasks, a Windows tray supervisor and an Android companion scaffold ([docs/HUB.md](docs/HUB.md)); the Android app has not been run on a device here.
 
 **At a glance**
 
@@ -24,7 +24,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 | Stack | Python 3.10 · FastAPI · React 18 HUD · Ollama · Resemblyzer voiceprint · Windows UI Automation |
 | Run it | `.\install.ps1` → `.\.venv\Scripts\python.exe start.py` (HUD at `http://127.0.0.1:8000`) |
 | No microphone? | Start with `--no-voice` and drive it by text |
-| Devices | Dell laptop + Nothing Phone 2a Plus are the only trusted clients; anything else is refused until you enroll it |
+| Devices | Dell laptop + Nothing Phone 2a Plus are the only trusted clients; a Windows tray supervisor, a device hub with shared tasks, and an Android companion scaffold live in the repo |
 | Privacy | Offline brain by default; cloud models and keys are opt-in |
 
 ## Contents
@@ -306,6 +306,9 @@ JARVIS/
 │  ├─ agent.py             intent routing, dispatch, confirmations, plans
 │  ├─ brain.py             Ollama / Gemini / OpenAI / Claude clients
 │  ├─ voice.py             wake word, STT, voiceprint, TTS
+│  ├─ owner_gateway.py     device trust, nonces, risk, emergency lock
+│  ├─ device_hub.py        device registry, command queue, delivery
+│  ├─ task_engine.py       shared task state machine and checkpoints
 │  ├─ db.py                SQLite schema and queries
 │  ├─ autonomy.py          DAG executor for multi-step plans
 │  ├─ scheduler.py         recurring and delayed jobs
@@ -319,8 +322,10 @@ JARVIS/
 │                          home, research, security, productivity,
 │                          devtools, workflow, knowledge, updater
 ├─ frontend/
-│  ├─ src/                 React HUD components (+ OpsDrawer, ConfirmDialog)
+│  ├─ src/                 React HUD components (+ OpsDrawer, DevicePanel, ConfirmDialog)
 │  └─ build/               prebuilt production HUD (served by FastAPI)
+├─ desktop/                Windows tray supervisor, installer, autostart
+├─ android/                Kotlin + Compose companion (scaffold, unverified)
 ├─ tests/                  offline unit and routing tests
 ├─ tools/                  link_email.py, collect_keys.py, diagnose.py
 ├─ docs/                   ARCHITECTURE.md, OPERATIONS.md
@@ -642,16 +647,48 @@ GATEWAY_NONCE_TTL=300
 | --- | --- |
 | 1. Owner identity and voice authentication | shipped |
 | 2. Trusted-device pairing and the authorization gateway | shipped |
-| 3. Windows desktop client (installer, tray, autostart) | specified, not built |
-| 4. Android companion (Kotlin + Compose, foreground mic) | specified, not built |
+| 3. Windows desktop client (installer, tray, autostart) | shipped — `desktop/jarvis_tray.py`; tray icon not visually verified on hardware |
+| 4. Android companion (Kotlin + Compose, foreground mic) | scaffolded in `android/`; not compiled or run on a device here |
 | 5. Secure communication (LAN/tunnel, WebSocket, revocation) | pairing, revocation and trusted-session WebSocket auth shipped; tunnel setup is user-side |
-| 6. Device skill integration | Windows skills shipped; Android skill bridge pending |
-| 7. Shared memory and task sync | memory/tasks shared through the core API |
-| 8. Remote laptop control | `/api/command` from a paired phone |
-| 9. Background voice experience | laptop only; phone needs a foreground service |
-| 10. Cross-device autonomous tasks | plans and agents run on the core |
-| 11. Advanced HUD and mobile UI | HUD shipped; mobile UI pending |
+| 6. Device skill integration | Windows skills shipped; the phone handles `notify`, `command` and `ping` over the hub |
+| 7. Shared memory and task sync | memory/tasks shared through the core API and the hub task engine |
+| 8. Remote laptop control | `/api/command` from a paired phone, with nonce and risk gates |
+| 9. Background voice experience | laptop only; the phone records in a visible foreground service and the laptop verifies the voiceprint |
+| 10. Cross-device autonomous tasks | plans and agents run on the core; tasks can be created, targeted, cancelled and resumed from any trusted device |
+| 11. Advanced HUD and mobile UI | HUD shipped with a **Devices** tab; mobile UI scaffolded |
 | 12. Proactive personal intelligence | suggestions and briefing shipped |
+
+### Device hub and clients (4.0)
+
+- **Hub** — `backend/device_hub.py` registers trusted devices, queues commands
+  with TTL and idempotency keys, delivers at-least-once until acknowledgement,
+  and sweeps silent devices offline. Clients stay connected over the existing
+  authenticated `/ws` socket, so no inbound port forwarding is involved.
+- **Shared tasks** — `backend/task_engine.py` runs one fixed state machine
+  (`CREATED → AUTHENTICATING → QUEUED → PLANNING → RUNNING → VERIFYING →
+  COMPLETED`) with checkpoints, events, pause-on-restart, retry and reassign;
+  the SQLite database is the source of truth.
+- **HUD** — open **OPS → Devices** for the hub summary, pairing QR, the trusted
+  list and shared tasks.
+- **Windows tray** — `desktop/install.ps1` installs `pystray`/`pillow`, then
+  `desktop/jarvis_tray.py` supervises the backend, shows state, offers emergency
+  lock and can register itself to start with Windows. It never records audio.
+- **Android** — `android/` contains a Kotlin + Jetpack Compose companion
+  (QR onboarding, biometric gate, Room, visible foreground microphone service,
+  server-side voice verification). See [android/README.md](android/README.md);
+  it has **not** been compiled or run on hardware here.
+
+```powershell
+# Windows tray (from the repo root)
+.\desktop\install.ps1
+.\.venv\Scripts\python.exe desktop\jarvis_tray.py --port 8000   # or --no-voice
+
+# Hub endpoints
+curl http://127.0.0.1:8000/api/hub/status
+curl -X POST http://127.0.0.1:8000/api/hub/notify -H "Content-Type: application/json" -d '{"device":"Nothing Phone 2a Plus","title":"Hi","text":"Report"}'
+```
+
+Full protocol, JSON examples and honest limits: [docs/HUB.md](docs/HUB.md).
 
 Full detail, client contract and honest limits:
 [docs/DEVICE_ECOSYSTEM.md](docs/DEVICE_ECOSYSTEM.md).
@@ -726,6 +763,14 @@ Phone Link has no public API. JARVIS drives its UI through Windows UI Automation
 | POST | `/api/owner/strong-auth`, `/api/owner/lock`, `/api/owner/unlock` | code for high-risk actions, emergency lock and unlock |
 | GET/POST/DELETE | `/api/owner/devices` | list, enroll and untrust devices |
 | GET | `/api/pair/payload` | QR/URI payload for a trusted device |
+| POST | `/api/voice/verify` | score a phone-recorded WAV against the laptop voiceprint |
+| GET | `/api/hub/status`, `/api/hub/devices` | hub summary and trusted devices |
+| POST | `/api/hub/heartbeat`, `/api/hub/command`, `/api/hub/notify` | device liveness and queued commands |
+| GET | `/api/hub/commands` | a device's outbox (delivers and marks at-least-once) |
+| POST | `/api/hub/commands/{id}/ack`, `/cancel`, `/result` | acknowledge, cancel or report a command |
+| GET/POST | `/api/hub/tasks` | create and list shared tasks |
+| GET | `/api/hub/tasks/{id}` | task detail, checkpoints and events |
+| POST | `/api/hub/tasks/{id}/status`, `/checkpoint`, `/cancel`, `/resume`, `/retry`, `/reassign` | drive the task state machine |
 | GET/POST | `/api/money`, `/api/money/expense`, `/api/money/income`, `/api/money/budget` | ledger |
 | GET/POST | `/api/contacts` | contact book |
 | GET | `/api/browser/status` | automation Chrome profile |
@@ -741,13 +786,13 @@ Interactive docs: `http://127.0.0.1:8000/docs`.
 
 ## Testing
 
-The offline suite covers routing, email accounts, task/time parsing, plan validation, the DAG executor, brain routing, plugins/MCP, memory/knowledge, voice preprocessing, security switches, logging, versioning and diagnostics redaction. It does not require a microphone, network, or a model.
+The offline suite covers routing, email accounts, task/time parsing, plan validation, the DAG executor, brain routing, plugins/MCP, memory/knowledge, voice preprocessing, security switches, logging, versioning, diagnostics redaction, the owner gateway, the device hub, the shared task engine, the Windows tray supervisor, pairing payloads and phone voice verification. It does not require a microphone, network, or a model.
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Current result: **100 tests passing**.
+Current result: **219 tests passing** (includes 9 desktop-app tests).
 
 Continuous integration (`.github/workflows/ci.yml`) runs the full suite on Windows, a compile check on Linux, and a production HUD build on every push and pull request.
 
@@ -774,7 +819,7 @@ The voice pipeline needs a real microphone and voice enrolment, so it is verifie
 
 ## Operations, diagnostics, and CI
 
-JARVIS 3.2.0 is designed to be operated, not just demoed.
+JARVIS 4.0.0 is designed to be operated, not just demoed.
 
 - **Structured logs:** `logs/jarvis.log` rotates at 5 MB × 3; set `LOG_JSON=1` for JSON lines.
 - **Live snapshot:** `GET /api/diagnostics` returns version, platform, settings, security switches, capability status, DB counts, plugin/MCP names and disk space — no secrets. Add `?logs=true` for a redacted log tail.
@@ -821,7 +866,7 @@ Known limitations: UI Automation and web automation can break when Windows apps 
 
 Logs: `logs/jarvis.log`. Data: `data/jarvis.db`, `data/voiceprint.npy`, `data/reports/`.
 
-Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md) for building complete apps from one goal, [docs/DEBUGGING.md](docs/DEBUGGING.md) for the debugging engine and skill versioning, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+Additional docs: [QUICK_START.md](QUICK_START.md) for a short setup path, [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for operations and deployment notes, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/API_KEYS.md](docs/API_KEYS.md) for every credential and its fallback, [docs/OFFLINE.md](docs/OFFLINE.md) for offline and local-model setups, [docs/AUTONOMY.md](docs/AUTONOMY.md) for agents, self-evolution and the coding factory, [docs/SOFTWARE_FACTORY.md](docs/SOFTWARE_FACTORY.md) for building complete apps from one goal, [docs/DEBUGGING.md](docs/DEBUGGING.md) for the debugging engine and skill versioning, [docs/HUB.md](docs/HUB.md) for the device hub, task engine and clients, and [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
 
 ## Credits
 

@@ -26,7 +26,8 @@ cd frontend; npm ci; npm run build; cd ..
 - Open <http://127.0.0.1:8000>, click **Enroll my voice**, and follow the prompt.
 - Say **"Hey Jarvis"**, then the command. Typed commands work identically.
 - **OPS** opens the console: Systems (capability status), Security (audit,
-  devices, backups), Memory, Knowledge, Jobs, Automation, Links (plugins/MCP).
+  devices, backups), Devices (hub, pairing, shared tasks), Memory, Knowledge,
+  Jobs, Automation, Links (plugins/MCP).
 - **STOP** halts all automation immediately; **RESUME** restores it. Privacy mode
   turns off microphone and camera.
 - High-risk actions raise an authorization card. Confirm within the window,
@@ -45,6 +46,7 @@ Everything lives in `.env` (never committed). Key groups:
 | Software factory | `SOFTWARE_ENABLED`, `SOFTWARE_MAX_FIX_ROUNDS`, `SOFTWARE_RUN_TIMEOUT`, `SOFTWARE_DIR` (see `docs/SOFTWARE_FACTORY.md`) |
 | Debugging / skills | `DEBUG_ENABLED`, `DEBUG_MAX_FIX_ROUNDS`, `SKILL_VERSIONING` (see `docs/DEBUGGING.md`) |
 | Owner gateway / devices | `OWNER_TRUSTED_DEVICES`, `OWNER_REQUIRE_TRUSTED`, `OWNER_VOICE_REQUIRED`, `OWNER_PIN_HASH`, `AUTH_MAX_FAILURES`, `AUTH_FAILURE_WINDOW_MINUTES`, `AUTH_LOCK_MINUTES`, `GATEWAY_CHALLENGE_TTL`, `GATEWAY_NONCE_TTL` (see `docs/DEVICE_ECOSYSTEM.md`) |
+| Device hub / tasks | `DEVICE_HUB_ENABLED`, `LOCAL_DEVICE_NAME`, `HUB_COMMAND_TTL`, `HUB_MAX_PENDING`, `HUB_MAX_COMMANDS_KEPT`, `HUB_HEARTBEAT_TIMEOUT`, `TASK_MAX_CHECKPOINTS`, `TASK_MAX_EVENTS` (see `docs/HUB.md`) |
 | Voice | `VOICE_*`, `WAKE_*`, `TTS_*`, `SPEAKER_THRESHOLD` |
 | Security | `TRUST_LOOPBACK`, `REMOTE_ACCESS_ENABLED`, `REQUIRE_SECOND_FACTOR`, `RATE_LIMIT_PER_MINUTE`, `CONFIRM_TTL_SECONDS`, `SECOND_FACTOR_TTL`, `ALLOW_SHELL` |
 | Mail | `MAIL_<LABEL>_ADDRESS`, `MAIL_<LABEL>_PASSWORD`, `MAIL_<LABEL>_SMTP_HOST`, … |
@@ -56,6 +58,25 @@ Secrets helpers:
 .\.venv\Scripts\python.exe tools\collect_keys.py   # guided key entry, writes .env
 .\.venv\Scripts\python.exe tools\link_email.py     # guided mail account setup
 ```
+
+## Device hub, tray and phone clients
+
+- **Hub state:** `GET /api/hub/status` (devices, pending counts) and
+  `GET /api/hub/devices`. HUD → **OPS → Devices** shows the same data.
+- **Pair a phone:** HUD → **Devices → Pairing**, or
+  `GET /api/pair/payload?device_name=Nothing%20Phone%202a%20Plus`; the QR/URI is
+  single-use and only works for a trusted name.
+- **Windows tray:** `.\desktop\install.ps1` installs the extras;
+  `.\.venv\Scripts\python.exe desktop\jarvis_tray.py` supervises the backend,
+  restarts it on exit, exposes emergency lock and can autostart with Windows.
+  Its log is `logs/desktop.log`. Single-instance is enforced by a named mutex.
+- **Queued work:** commands expire after `HUB_COMMAND_TTL`; silent devices flip
+  to `offline` after `HUB_HEARTBEAT_TIMEOUT`. Clients replay pending results on
+  reconnect, so at-least-once delivery is safe.
+- **Tasks:** `POST /api/hub/tasks` then drive `status` → `checkpoint` →
+  `status`; `cancel`, `resume`, `retry` and `reassign` are all audited.
+- **Network:** keep the server on `127.0.0.1` or your LAN. For remote use put an
+  encrypted tunnel (Tailscale/WireGuard) in front — never port-forward the API.
 
 ## Logs and diagnostics
 
@@ -95,7 +116,7 @@ Linux, and a production HUD build. Runs on every push/PR to `main`.
 
 ## Versioning and releases
 
-`config.VERSION` (3.2.0) is the single source of truth; it is exposed by
+`config.VERSION` (4.0.0) is the single source of truth; it is exposed by
 `/api/status` and `/healthz` and mirrored in `status.json` (asserted by tests).
 Bump it when behaviour changes, rebuild the HUD (`npm run build` inside
 `frontend`), run the tests, commit, and push.
