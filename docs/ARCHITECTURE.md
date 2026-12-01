@@ -88,6 +88,9 @@ SQLite's online backup API and land in `data/backups/`.
 - **Skills** (`backend/skills/`): OS, files, apps, media, browser, phone, email,
   news, finance, home, vision, research, planner, security, tasks, productivity,
   workflow, devtools, knowledge, updater.
+- **Owner gateway** (`backend/owner_gateway.py`): trusted-device allowlist,
+  single-use nonces, voice challenges, risk classification, strong auth and the
+  emergency lock; called by `/api/command` and `/api/owner/*`.
 - **Capabilities registry** (`backend/capabilities.py`): one entry per capability
   with runtime status, surfaced in the HUD and diagnostics.
 - **Plugins** (`backend/plugins.py`): drop-in folders with a manifest; validated

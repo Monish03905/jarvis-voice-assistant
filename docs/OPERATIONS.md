@@ -44,6 +44,7 @@ Everything lives in `.env` (never committed). Key groups:
 | Autonomy | `AGENTS_ENABLED`, `AGENT_MAX_STEPS`, `EVOLUTION_ENABLED`, `EVOLUTION_MAX_FILES`, `EVOLUTION_MAX_FILE_KB`, `EVOLUTION_ISOLATE`, `FACTORY_ENABLED`, `FACTORY_MAX_ITERATIONS` (see `docs/AUTONOMY.md`) |
 | Software factory | `SOFTWARE_ENABLED`, `SOFTWARE_MAX_FIX_ROUNDS`, `SOFTWARE_RUN_TIMEOUT`, `SOFTWARE_DIR` (see `docs/SOFTWARE_FACTORY.md`) |
 | Debugging / skills | `DEBUG_ENABLED`, `DEBUG_MAX_FIX_ROUNDS`, `SKILL_VERSIONING` (see `docs/DEBUGGING.md`) |
+| Owner gateway / devices | `OWNER_TRUSTED_DEVICES`, `OWNER_REQUIRE_TRUSTED`, `OWNER_VOICE_REQUIRED`, `OWNER_PIN_HASH`, `AUTH_MAX_FAILURES`, `AUTH_FAILURE_WINDOW_MINUTES`, `AUTH_LOCK_MINUTES`, `GATEWAY_CHALLENGE_TTL`, `GATEWAY_NONCE_TTL` (see `docs/DEVICE_ECOSYSTEM.md`) |
 | Voice | `VOICE_*`, `WAKE_*`, `TTS_*`, `SPEAKER_THRESHOLD` |
 | Security | `TRUST_LOOPBACK`, `REMOTE_ACCESS_ENABLED`, `REQUIRE_SECOND_FACTOR`, `RATE_LIMIT_PER_MINUTE`, `CONFIRM_TTL_SECONDS`, `SECOND_FACTOR_TTL`, `ALLOW_SHELL` |
 | Mail | `MAIL_<LABEL>_ADDRESS`, `MAIL_<LABEL>_PASSWORD`, `MAIL_<LABEL>_SMTP_HOST`, … |
@@ -94,7 +95,7 @@ Linux, and a production HUD build. Runs on every push/PR to `main`.
 
 ## Versioning and releases
 
-`config.VERSION` (3.1.0) is the single source of truth; it is exposed by
+`config.VERSION` (3.2.0) is the single source of truth; it is exposed by
 `/api/status` and `/healthz` and mirrored in `status.json` (asserted by tests).
 Bump it when behaviour changes, rebuild the HUD (`npm run build` inside
 `frontend`), run the tests, commit, and push.
@@ -109,5 +110,7 @@ Bump it when behaviour changes, rebuild the HUD (`npm run build` inside
 | Voice rejected | Re-enroll; check `SPEAKER_THRESHOLD`; ambient noise matters |
 | 429 responses | Rate limit hit; wait or raise `RATE_LIMIT_PER_MINUTE` |
 | Confirmation expires | Answer in chat with `confirm` / `cancel` or the code before TTL |
-| Remote device denied | Re-pair (`/api/pair/code`) and verify the token header |
+| Remote device denied | Re-pair (`/api/pair/code`) and verify the token header; the name must be on `/api/owner/devices` |
+| 423 Locked | Emergency lock engaged: unlock from the laptop or with the PIN/code (`/api/owner/unlock`) |
+| 409 on a phone command | The gateway wants confirmation, a nonce, or the strong-auth code; resend with `confirm`/`nonce`/`pin` |
 | WhatsApp asks for QR | Scan once in Chrome; the session persists |

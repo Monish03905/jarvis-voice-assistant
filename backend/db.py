@@ -391,6 +391,35 @@ CREATE TABLE IF NOT EXISTS skill_versions (
     content TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trusted_devices (
+    key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'phone',
+    trusted_at TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS gateway_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'api',
+    device TEXT,
+    risk TEXT NOT NULL DEFAULT 'low',
+    verdict TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    score REAL,
+    ip TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gateway_nonces (
+    nonce TEXT PRIMARY KEY,
+    device TEXT,
+    kind TEXT NOT NULL DEFAULT 'request',
+    prompt TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+);
 """
 
 _FTS_SCHEMA = """
@@ -1533,3 +1562,114 @@ def list_knowledge() -> list[dict]:
             "SELECT id,title,path,mime,size,chunks,created_at FROM knowledge_docs ORDER BY id DESC"
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# ------------------------------------------------- owner gateway / trusted devices
+def trusted_devices(include_inactive: bool = False) -> list[dict]:
+    query = "SELECT key,label,kind,trusted_at,active,notes FROM trusted_devices"
+    if not include_inactive:
+        query += " WHERE active=1"
+    query += " ORDER BY active DESC, key"
+    with cursor() as c:
+        return [dict(r) for r in c.execute(query).fetchall()]
+
+
+def trust_device(key: str, label: str, kind: str = "phone", notes: str = "") -> None:
+    with cursor() as c:
+        c.execute(
+            "INSERT INTO trusted_devices(key,label,kind,trusted_at,active,notes) "
+            "VALUES(?,?,?,?,1,?) ON CONFLICT(key) DO UPDATE SET "
+            "label=excluded.label, kind=excluded.kind, active=1, notes=excluded.notes",
+            (key, label, kind, _now(), notes),
+        )
+
+
+def untrust_device(key: str) -> None:
+    with cursor() as c:
+        c.execute("UPDATE trusted_devices SET active=0 WHERE key=?", (key,))
+
+
+def log_gateway_attempt(action: str, source: str, device: str | None, risk: str,
+                        verdict: str, reason: str = "", score: float | None = None,
+                        ip: str | None = None) -> None:
+    with cursor() as c:
+        c.execute(
+            "INSERT INTO gateway_attempts(action,source,device,risk,verdict,reason,score,ip,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (action[:120], source[:20], (device or "")[:80], risk, verdict,
+             reason[:120], score, ip, _now()),
+        )
+
+
+def gateway_attempts(limit: int = 50) -> list[dict]:
+    with cursor() as c:
+        rows = c.execute(
+            "SELECT id,action,source,device,risk,verdict,reason,score,ip,created_at "
+            "FROM gateway_attempts ORDER BY id DESC LIMIT ?", (max(1, min(limit, 200)),)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def gateway_failures(since: str | None = None, device: str | None = None) -> int:
+    query = "SELECT COUNT(*) AS n FROM gateway_attempts WHERE verdict='denied'"
+    args: list = []
+    if since:
+        query += " AND created_at>?"
+        args.append(since)
+    if device:
+        query += " AND device=?"
+        args.append(device)
+    with cursor() as c:
+        return int(c.execute(query, args).fetchone()["n"])
+
+
+def add_gateway_nonce(nonce: str, device: str | None, kind: str = "request",
+                      prompt: str | None = None, ttl_seconds: int = 300) -> None:
+    now = datetime.now()
+    with cursor() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO gateway_nonces(nonce,device,kind,prompt,created_at,expires_at,used) "
+            "VALUES(?,?,?,?,?,?,0)",
+            (nonce, (device or "")[:80], kind, prompt,
+             now.isoformat(timespec="seconds"),
+             (now + timedelta(seconds=ttl_seconds)).isoformat(timespec="seconds")),
+        )
+
+
+def get_gateway_nonce(nonce: str) -> dict | None:
+    with cursor() as c:
+        row = c.execute(
+            "SELECT * FROM gateway_nonces WHERE nonce=? AND used=0 AND expires_at>?",
+            (nonce, _now()),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def consume_gateway_nonce(nonce: str) -> None:
+    with cursor() as c:
+        c.execute("UPDATE gateway_nonces SET used=1 WHERE nonce=?", (nonce,))
+
+
+def pending_challenge(device: str) -> dict | None:
+    with cursor() as c:
+        row = c.execute(
+            "SELECT * FROM gateway_nonces WHERE device=? AND kind='challenge' AND used=0 "
+            "AND expires_at>? ORDER BY created_at DESC LIMIT 1",
+            (device, _now()),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def prune_gateway_nonces() -> None:
+    with cursor() as c:
+        c.execute("DELETE FROM gateway_nonces WHERE expires_at<?", (_now(),))
+
+
+def seed_trusted_device(key: str, label: str, kind: str = "phone") -> None:
+    """Insert a default trust entry without re-enabling one the owner removed."""
+    with cursor() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO trusted_devices(key,label,kind,trusted_at,active) "
+            "VALUES(?,?,?,?,1)",
+            (key, label, kind, _now()),
+        )

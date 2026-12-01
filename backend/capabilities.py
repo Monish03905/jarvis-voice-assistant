@@ -293,6 +293,17 @@ def _entries() -> list[Capability]:
     add("skill_versions", "Skill version snapshots", "Autonomy", _autonomy_status(
         cfg.SKILL_VERSIONING, "SKILL_VERSIONING", "backend/skill_versions.py",
         "Snapshots every skill module with history, diffs and guarded restores."))
+    add("owner_gateway", "Owner authorization gateway", "Security",
+        _module_status("backend/owner_gateway.py",
+                       "Voice score + trusted device + nonce + risk classification "
+                       "before every execution route; high risk needs a code."))
+    add("trusted_devices", "Trusted device allowlist", "Security",
+        _module_status("backend/owner_gateway.py",
+                       "Only explicitly enrolled devices may pair or control JARVIS."))
+    add("emergency_lock", "Emergency lock and failed-auth monitoring", "Security",
+        _module_status("backend/owner_gateway.py",
+                       "Automatic lockout after repeated bad authentications; manual "
+                       "lock/unlock from the owner device."))
 
     # Security and operations -------------------------------------------
     add("audit", "Security audit log", "Security", _module_status(

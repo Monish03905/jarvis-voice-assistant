@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import secrets
@@ -10,6 +11,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import psutil
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -21,7 +23,7 @@ from starlette.concurrency import iterate_in_threadpool
 
 import config as cfg
 import backend.db as db
-from backend import agents, autonomy, capabilities, coding_factory, debug_engine, evolution, mcp_client, memory, plugins, scheduler, skill_versions, software_factory
+from backend import agents, autonomy, capabilities, coding_factory, debug_engine, evolution, mcp_client, memory, owner_gateway, plugins, scheduler, skill_versions, software_factory
 from backend.agent import JarvisAgent
 from backend.brain import brain
 from backend.skills import browser, knowledge, news, phone, updater
@@ -112,17 +114,36 @@ async def security_gate(request: Request, call_next):
         )
 
     path = request.url.path
+    protected = path.startswith("/api/") and path not in _PUBLIC_PATHS
+    if path.startswith("/api/"):
+        allowed, blocked = owner_gateway.precheck(path)
+        if not allowed:
+            security.audit("owner_lock_blocked", "high", "denied", target=path,
+                           channel="http", request_id=request_id, detail={"ip": ip})
+            return JSONResponse(
+                {"detail": "JARVIS is locked. Unlock it from an owner device."},
+                status_code=423,
+                headers={"X-Jarvis-Reason": blocked},
+            )
     if not local and cfg.REMOTE_ACCESS_ENABLED:
-        protected = path.startswith("/api/") and path not in _PUBLIC_PATHS
         if protected:
             session = security.authenticate(_request_token(request))
             if not session:
                 security.audit("remote_denied", "high", "denied", target=path,
                                channel="http", request_id=request_id, detail={"ip": ip})
                 return JSONResponse({"detail": "Pair this device first."}, status_code=401)
+            if cfg.OWNER_REQUIRE_TRUSTED and not owner_gateway.is_trusted(session.get("device_name")):
+                security.audit("remote_untrusted_device", "high", "denied", target=path,
+                               channel="http", request_id=request_id,
+                               detail={"ip": ip, "device": session.get("device_name")})
+                return JSONResponse(
+                    {"detail": "This device is not in the owner's trusted list."},
+                    status_code=403,
+                )
             request.state.device = session
     elif not local and not cfg.REMOTE_ACCESS_ENABLED:
         return JSONResponse({"detail": "Remote access is disabled."}, status_code=403)
+    request.state.local = local
 
     response = await call_next(request)
     response.headers[cfg.REQUEST_ID_HEADER] = request_id
@@ -135,6 +156,12 @@ async def security_gate(request: Request, call_next):
 class CommandRequest(BaseModel):
     text: str = ""
     source: str = "ui"
+    confirm: bool = False
+    pin: str = ""
+    nonce: str = ""
+    voice_verified: Optional[bool] = None
+    voice_score: Optional[float] = None
+    voice_prompt: Optional[str] = None
 
 
 class ExpenseRequest(BaseModel):
@@ -224,6 +251,48 @@ class StreamRequest(BaseModel):
 class VoiceEnrollRequest(BaseModel):
     seconds: Optional[int] = None
     name: str = "owner"
+
+
+class VoiceSamplesRequest(BaseModel):
+    samples: List[str] = []
+    name: str = "owner"
+
+
+class OwnerDeviceRequest(BaseModel):
+    name: str
+    kind: str = "phone"
+    notes: str = ""
+    confirm: bool = False
+
+
+class OwnerUnlockRequest(BaseModel):
+    pin: str = ""
+    confirm: bool = False
+
+
+class GatewayRequest(BaseModel):
+    action: str = ""
+    text: str = ""
+    source: str = "api"
+    device: Optional[str] = None
+    local: Optional[bool] = None
+    params: Dict[str, Any] = {}
+    confirm: bool = False
+    pin: str = ""
+    nonce: str = ""
+    voice_verified: Optional[bool] = None
+    voice_score: Optional[float] = None
+    voice_prompt: Optional[str] = None
+
+
+class ChallengeRequest(BaseModel):
+    device: str
+    phrase: Optional[str] = None
+
+
+class StrongAuthRequest(BaseModel):
+    action: str = "gateway"
+    params: Dict[str, Any] = {}
 
 
 class MCPCallRequest(BaseModel):
@@ -319,6 +388,7 @@ class SkillRestoreRequest(BaseModel):
 async def ws_endpoint(ws: WebSocket):
     ip = ws.client.host if ws.client else "unknown"
     local = security.is_loopback(ip) and cfg.TRUST_LOOPBACK
+    session = None
     if not local:
         if not cfg.REMOTE_ACCESS_ENABLED:
             await ws.close(code=4403)
@@ -329,6 +399,14 @@ async def ws_endpoint(ws: WebSocket):
                            detail={"ip": ip})
             await ws.close(code=4401)
             return
+        if cfg.OWNER_REQUIRE_TRUSTED and not owner_gateway.is_trusted(session.get("device_name")):
+            security.audit("remote_ws_untrusted", "high", "denied", channel="ws",
+                           detail={"ip": ip, "device": session.get("device_name")})
+            await ws.close(code=4403)
+            return
+    if owner_gateway.locked():
+        await ws.close(code=4423)
+        return
     await ws.accept()
     _clients.append(ws)
     await ws.send_json({"type": "connected", "version": cfg.VERSION,
@@ -339,6 +417,25 @@ async def ws_endpoint(ws: WebSocket):
             kind = message.get("type")
             if kind == "command" and agent:
                 text = message.get("text") or message.get("command") or ""
+                if not text.strip():
+                    continue
+                decision = await asyncio.to_thread(
+                    owner_gateway.authorize,
+                    owner_gateway.command_action(text),
+                    source="ws" if not local else "ui",
+                    device=(session or {}).get("device_name"),
+                    local=local,
+                    params={"text": text},
+                    confirm=bool(message.get("confirm")),
+                    pin=str(message.get("pin", "")),
+                    nonce=str(message.get("nonce", "")),
+                    text=text,
+                    ip=ip,
+                    derived_action=True,
+                )
+                if decision["verdict"] != "allow":
+                    await ws.send_json({"type": "gateway", "decision": decision})
+                    continue
                 asyncio.create_task(agent.handle_command(text, source="ui"))
             elif kind == "ping":
                 await ws.send_json({"type": "pong"})
@@ -355,19 +452,48 @@ async def ws_endpoint(ws: WebSocket):
 # chat / commands
 # ---------------------------------------------------------------------------
 @app.post("/api/command")
-async def command(req: CommandRequest):
+async def command(req: CommandRequest, request: Request):
     if agent is None:
         raise HTTPException(503, "JARVIS is still starting up")
     text = (req.text or "").strip()
     if not text:
         raise HTTPException(400, "Empty command")
-    reply = await agent.handle_command(text, source=req.source or "ui")
-    return {"reply": reply, "response": reply}
+    device = getattr(request.state, "device", None) or {}
+    voice = None
+    if req.source == "voice" or req.voice_verified is not None or req.voice_score is not None:
+        voice = {"verified": req.voice_verified, "score": req.voice_score,
+                 "prompt": req.voice_prompt}
+    decision = owner_gateway.authorize(
+        owner_gateway.command_action(text),
+        source=req.source or "ui",
+        device=device.get("device_name"),
+        local=not device,
+        voice=voice,
+        params={"text": text},
+        confirm=req.confirm,
+        pin=req.pin,
+        nonce=req.nonce,
+        text=text,
+        ip=_client_ip(request),
+        derived_action=True,
+    )
+    if decision["verdict"] == "denied":
+        raise HTTPException(403, {"verdict": "denied", "reason": decision["reason"],
+                                  "risk": decision["risk"], "device": decision["device"]})
+    if decision["verdict"] != "allow":
+        raise HTTPException(409, decision)
+    score = 1.0 if not voice or voice.get("score") is None else float(voice["score"])
+    verified = voice is None or (
+        voice.get("verified") is not False and score >= cfg.VOICE_MATCH_THRESHOLD
+    )
+    reply = await agent.handle_command(text, source=req.source or "ui",
+                                       verified=verified, score=score)
+    return {"reply": reply, "response": reply, "gateway": decision}
 
 
 @app.post("/chat")
-async def chat_compat(req: CommandRequest):
-    return await command(req)
+async def chat_compat(req: CommandRequest, request: Request):
+    return await command(req, request)
 
 
 @app.get("/api/history")
@@ -433,6 +559,33 @@ async def voice_enroll(req: VoiceEnrollRequest | None = None):
             "profiles": agent.voice.profiles()}
 
 
+@app.post("/api/voice/enroll/samples")
+async def voice_enroll_samples(req: VoiceSamplesRequest, request: Request):
+    """Enroll from several separate recordings; refused if they disagree."""
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Enroll the owner voice on the JARVIS laptop.")
+    if not 2 <= len(req.samples) <= 5:
+        raise HTTPException(400, "Send between 2 and 5 WAV recordings.")
+    blobs = []
+    for encoded in req.samples:
+        try:
+            blobs.append(base64.b64decode(encoded, validate=True))
+        except Exception:
+            raise HTTPException(400, "Each sample must be base64-encoded WAV audio.")
+    if agent is None:
+        raise HTTPException(503, "JARVIS is still starting up")
+    try:
+        ok, score, mode, detail = await asyncio.to_thread(
+            agent.voice.enroll_samples, blobs, req.name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    security.audit("voice_enrolled", "high", status="ok" if ok else "denied",
+                   channel="local", detail={"samples": len(blobs), "score": score})
+    return {"ok": ok, "score": score, "mode": mode, "detail": detail,
+            "profiles": agent.voice.profiles()}
+
+
 @app.post("/api/voice/test")
 async def voice_test():
     if agent is None:
@@ -454,8 +607,14 @@ async def voice_forget():
 # ---------------------------------------------------------------------------
 @app.get("/api/status")
 async def status():
+    lock = owner_gateway.lock_state()
     return {
         "version": cfg.VERSION,
+        "owner": {
+            "locked": lock["locked"],
+            "reason": lock["reason"],
+            "trusted_devices": [item["label"] for item in owner_gateway.trusted()],
+        },
         "time": datetime.now().isoformat(),
         "brain": brain.status(),
         "voice": {
@@ -591,8 +750,38 @@ async def pairing_code(request: Request, device_name: str = "Phone"):
     ip = _client_ip(request)
     if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
         raise HTTPException(403, "Generate pairing codes on the JARVIS computer.")
-    data = security.create_pairing_code(device_name)
+    try:
+        data = security.create_pairing_code(device_name)
+    except ValueError as exc:
+        raise HTTPException(403, str(exc))
     return {"ok": True, **data}
+
+
+@app.get("/api/pair/payload")
+async def pairing_payload(request: Request, device_name: str = "Nothing Phone 2a Plus"):
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Generate pairing payloads on the JARVIS computer.")
+    try:
+        data = security.create_pairing_code(device_name)
+    except ValueError as exc:
+        raise HTTPException(403, str(exc))
+    host = request.headers.get("host") or f"{cfg.HOST}:{cfg.PORT}"
+    uri = (f"jarvis://pair?host={quote(host)}&port={cfg.PORT}"
+           f"&code={data['code']}&name={quote(device_name)}")
+    png = None
+    try:
+        import base64
+        import io
+
+        import qrcode  # optional dependency
+
+        buffer = io.BytesIO()
+        qrcode.make(uri).save(buffer)
+        png = base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception:
+        png = None
+    return {"ok": True, **data, "uri": uri, "qr_png_base64": png}
 
 
 @app.post("/api/pair")
@@ -622,6 +811,126 @@ async def devices_view():
 async def device_revoke(device_id: int):
     security.revoke(device_id)
     return {"ok": True, "devices": db.list_devices()}
+
+
+# ---------------------------------------------------------------------------
+# owner authorization gateway (trusted devices, risk, lock)
+# ---------------------------------------------------------------------------
+@app.get("/api/owner/status")
+async def owner_status():
+    return {"ok": True, **owner_gateway.status()}
+
+
+@app.get("/api/owner/attempts")
+async def owner_attempts(limit: int = 30):
+    return {"attempts": db.gateway_attempts(limit)}
+
+
+@app.post("/api/owner/lock")
+async def owner_lock(request: Request, reason: str = "manual"):
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Lock JARVIS from the laptop or the emergency hotkey.")
+    return {"ok": True, **owner_gateway.lock(reason)}
+
+
+@app.post("/api/owner/unlock")
+async def owner_unlock(req: OwnerUnlockRequest, request: Request):
+    ip = _client_ip(request)
+    local = security.is_loopback(ip) and cfg.TRUST_LOOPBACK
+    try:
+        ok = await asyncio.to_thread(owner_gateway.unlock, req.pin, local, req.confirm)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc))
+    if not ok:
+        raise HTTPException(403, "The unlock code or PIN is wrong.")
+    return {"ok": True, **owner_gateway.status(5)}
+
+
+@app.get("/api/owner/devices")
+async def owner_devices():
+    return {"trusted_devices": owner_gateway.trusted(), "paired": db.list_devices()}
+
+
+@app.post("/api/owner/devices")
+async def owner_enroll(req: OwnerDeviceRequest, request: Request):
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Enroll devices on the JARVIS laptop.")
+    try:
+        item = await asyncio.to_thread(
+            owner_gateway.enroll, req.name, req.kind, req.notes, req.confirm)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "device": item,
+            "trusted_devices": owner_gateway.trusted()}
+
+
+@app.delete("/api/owner/devices/{name}")
+async def owner_untrust(request: Request, name: str, confirm: bool = False):
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Manage trusted devices on the JARVIS laptop.")
+    try:
+        item = await asyncio.to_thread(owner_gateway.untrust, name, confirm)
+    except PermissionError as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, **item, "trusted_devices": owner_gateway.trusted()}
+
+
+@app.post("/api/owner/challenge")
+async def owner_challenge(req: ChallengeRequest):
+    try:
+        return {"ok": True, **owner_gateway.issue_challenge(req.device, req.phrase)}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/owner/nonce")
+async def owner_nonce(device: Optional[str] = None):
+    return {"ok": True, **owner_gateway.issue_nonce(device)}
+
+
+@app.post("/api/owner/strong-auth")
+async def owner_strong_auth(req: StrongAuthRequest, request: Request):
+    ip = _client_ip(request)
+    if not (security.is_loopback(ip) and cfg.TRUST_LOOPBACK):
+        raise HTTPException(403, "Codes are issued on the JARVIS laptop only.")
+    return {"ok": True, **owner_gateway.start_strong_auth(req.action, req.params)}
+
+
+@app.post("/api/owner/authorize")
+async def owner_authorize(req: GatewayRequest, request: Request):
+    session = getattr(request.state, "device", None) or {}
+    device_name = req.device or session.get("device_name")
+    if req.local is not None:
+        local = req.local
+    else:
+        local = not session and not req.device
+    voice = None
+    if req.voice_verified is not None or req.voice_score is not None or req.voice_prompt:
+        voice = {"verified": req.voice_verified, "score": req.voice_score,
+                 "prompt": req.voice_prompt}
+    decision = await asyncio.to_thread(
+        owner_gateway.authorize,
+        req.action or owner_gateway.command_action(req.text),
+        source=req.source,
+        device=device_name,
+        local=local,
+        voice=voice,
+        params=req.params,
+        confirm=req.confirm,
+        pin=req.pin,
+        nonce=req.nonce,
+        text=req.text,
+        ip=_client_ip(request),
+        derived_action=not req.action,
+    )
+    return decision
 
 
 @app.get("/system-stats")

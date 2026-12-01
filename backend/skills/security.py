@@ -355,7 +355,26 @@ def _hash(scope: str, token: str) -> str:
 
 
 # ------------------------------------------------------------------ pairing
+def _trusted_or_raise(device_name: str, ip: str | None = None) -> None:
+    """Refuse devices that are not on the owner's explicit trust list."""
+    if not cfg.OWNER_REQUIRE_TRUSTED:
+        return
+    from backend import owner_gateway  # local import avoids a cycle
+
+    owner_gateway.ensure_defaults()
+    if owner_gateway.is_trusted(device_name):
+        return
+    audit("pairing_denied", "high", status="denied", target=device_name,
+          channel="pairing", detail={"ip": ip, "reason": "untrusted_device"})
+    allowed = ", ".join(item["label"] for item in owner_gateway.trusted())
+    raise ValueError(
+        f"'{device_name}' is not a trusted device. Allowed: {allowed}. "
+        "Enroll it from the JARVIS laptop first (/api/owner/devices)."
+    )
+
+
 def create_pairing_code(device_name: str = "Phone") -> dict:
+    _trusted_or_raise(device_name)
     code = f"{secrets.randbelow(10 ** 6):06d}"
     db.create_pairing(_digest("pair", code), device_name, cfg.PAIRING_TTL_SECONDS)
     db.approve_pairing(_digest("pair", code))
@@ -377,6 +396,10 @@ def pair_device(code: str, device_name: str, ip: str | None = None,
     if not record or record["used"] or not record["approved"]:
         audit("pairing_failed", "high", status="denied", target=ip,
               channel="pairing", detail={"device": device_name})
+        return None
+    try:
+        _trusted_or_raise(device_name, ip)
+    except ValueError:
         return None
     device_secret = secrets.token_urlsafe(32)
     session_token = secrets.token_urlsafe(32)

@@ -209,6 +209,21 @@ DEBUG_MAX_FIX_ROUNDS = max(0, min(_env_int("DEBUG_MAX_FIX_ROUNDS", 2), 4))
 EVOLUTION_ISOLATE = _env_bool("EVOLUTION_ISOLATE", True)
 SKILL_VERSIONING = _env_bool("SKILL_VERSIONING", True)
 
+# ------------------------------------------- personal device ecosystem (gateway)
+# Only the owner's own devices are trusted. Anything else is refused at pairing
+# time unless it is explicitly enrolled.
+OWNER_TRUSTED_DEVICES = _env(
+    "OWNER_TRUSTED_DEVICES", "Nothing Phone 2a Plus|phone;Dell laptop|laptop"
+)
+OWNER_REQUIRE_TRUSTED = _env_bool("OWNER_REQUIRE_TRUSTED", True)
+OWNER_VOICE_REQUIRED = _env_bool("OWNER_VOICE_REQUIRED", True)
+OWNER_PIN_HASH = (_env("OWNER_PIN_HASH", "") or "").strip().lower()
+AUTH_MAX_FAILURES = max(2, _env_int("AUTH_MAX_FAILURES", 5))
+AUTH_FAILURE_WINDOW_MINUTES = max(1, _env_int("AUTH_FAILURE_WINDOW_MINUTES", 15))
+AUTH_LOCK_MINUTES = max(1, _env_int("AUTH_LOCK_MINUTES", 30))
+GATEWAY_CHALLENGE_TTL = max(30, _env_int("GATEWAY_CHALLENGE_TTL", 120))
+GATEWAY_NONCE_TTL = max(60, _env_int("GATEWAY_NONCE_TTL", 300))
+
 # ---------------------------------------------------------------- calendar
 CALENDAR_ICS_URL = _env("CALENDAR_ICS_URL")
 CALENDAR_ICS_PATHS = _env("CALENDAR_ICS_PATHS", "")
@@ -408,7 +423,7 @@ HOST = _env("HOST", "127.0.0.1")
 PORT = _env_int("PORT", 8000)
 LOG_LEVEL = _env("LOG_LEVEL", "INFO").upper()
 DEBUG_MODE = _env_bool("DEBUG_MODE", False)
-VERSION = _env("JARVIS_VERSION", "3.1.0")
+VERSION = _env("JARVIS_VERSION", "3.2.0")
 UPDATE_MANIFEST_URL = _env("UPDATE_MANIFEST_URL")
 
 JARVIS_SYSTEM_PROMPT = f"""You are {ASSISTANT_NAME}, a personal AI assistant for {USER_TITLE}.

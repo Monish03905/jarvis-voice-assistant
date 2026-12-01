@@ -86,6 +86,50 @@ def preprocess(audio: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     return (frames * gain[:, None]).flatten()[:x.size].astype(np.float32)
 
 
+def decode_wav_bytes(data: bytes, target_sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Decode a PCM WAV upload into mono float32 audio at ``target_sr``.
+
+    Only PCM WAV is accepted (what phones and Windows record by default);
+    anything else raises ValueError so the caller can answer with a clear 400.
+    """
+    import io
+    import wave
+
+    if not data:
+        raise ValueError("Empty audio sample.")
+    if len(data) > 12_000_000:
+        raise ValueError("Audio sample is too large (limit 12 MB).")
+    try:
+        with wave.open(io.BytesIO(data), "rb") as handle:
+            channels = handle.getnchannels()
+            width = handle.getsampwidth()
+            rate = handle.getframerate()
+            frames = handle.readframes(handle.getnframes())
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"Not a PCM WAV file: {exc}") from exc
+    if width == 1:
+        audio = (np.frombuffer(frames, np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif width == 2:
+        audio = np.frombuffer(frames, np.int16).astype(np.float32)
+    elif width == 3:
+        raw = np.frombuffer(frames, np.uint8).reshape(-1, 3).astype(np.int32)
+        values = raw[:, 0] | (raw[:, 1] << 8) | (raw[:, 2] << 16)
+        values = np.where(values >= (1 << 23), values - (1 << 24), values)
+        audio = values.astype(np.float32) / 256.0
+    elif width == 4:
+        audio = np.frombuffer(frames, np.int32).astype(np.float32) / 65536.0
+    else:
+        raise ValueError(f"Unsupported WAV bit depth: {width * 8} bits.")
+    if channels > 1:
+        audio = audio.reshape(-1, channels).mean(axis=1)
+    audio = audio.astype(np.float32)
+    if rate != target_sr and audio.size:
+        duration = audio.size / float(rate)
+        positions = np.linspace(0.0, audio.size - 1.0, int(duration * target_sr))
+        audio = np.interp(positions, np.arange(audio.size), audio).astype(np.float32)
+    return audio
+
+
 # ---------------------------------------------------------------------------
 # Speaker verification
 # ---------------------------------------------------------------------------
@@ -202,17 +246,108 @@ class SpeakerVerifier:
             return False, 0.0
         mean = np.mean(vectors, axis=0)
         mean /= np.linalg.norm(mean) or 1.0
+        name = self._save(mean, name)
+        spread = float(np.mean([np.dot(v, mean) for v in vectors]))
+        return True, spread
+
+    def _save(self, vector: np.ndarray, name: str) -> str:
         name = name if _PROFILE_NAME.fullmatch(name or "") else "owner"
         if name == "owner":
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            np.save(self.path, mean)
+            np.save(self.path, vector)
         else:
             self.profiles_dir.mkdir(parents=True, exist_ok=True)
-            np.save(self.profiles_dir / f"{name}.npy", mean)
-        self._profiles[name] = mean
-        self._print = mean
+            np.save(self.profiles_dir / f"{name}.npy", vector)
+        self._profiles[name] = vector
+        self._print = vector
+        return name
+
+    @staticmethod
+    def _pitch(audio: np.ndarray, sr: int) -> float:
+        """Median fundamental frequency; 0 when no voiced frame is found."""
+        x = np.asarray(audio, dtype=np.float32).flatten()
+        if x.size < sr * 0.4:
+            return 0.0
+        if np.max(np.abs(x)) > 1.5:
+            x = x / 32768.0
+        x = x - float(np.mean(x))
+        frame = max(256, int(sr * 0.04))
+        hop = frame // 2
+        frames = np.lib.stride_tricks.sliding_window_view(x, frame)[::hop][:150]
+        low, high = int(sr / 1000.0), int(sr / 60.0)
+        found: list[float] = []
+        for chunk in frames:
+            if float(np.sqrt(np.mean(chunk ** 2))) < 0.01:
+                continue
+            chunk = chunk - float(np.mean(chunk))
+            auto = np.correlate(chunk, chunk, "full")[frame - 1:]
+            auto = auto / (auto[0] + 1e-9)
+            region = auto[low:high]
+            if region.size == 0:
+                continue
+            offset = int(np.argmax(region))
+            if auto[low + offset] < 0.3:
+                continue
+            found.append(sr / float(low + offset))
+        return float(np.median(found)) if found else 0.0
+
+    def enroll_samples(self, samples: list[np.ndarray], name: str = "owner"
+                       ) -> tuple[bool, float, dict]:
+        """Build a voiceprint from several separate recordings.
+
+        Each recording is embedded on its own. If two of them sound like
+        different speakers the enrollment is refused, so a stranger cannot
+        poison the owner profile by slipping a sample into the set.
+        """
+        vectors: list[np.ndarray] = []
+        pitches: list[float] = []
+        used = 0
+        for audio in samples:
+            raw = np.asarray(audio, dtype=np.float32)
+            clean = preprocess(raw, SAMPLE_RATE)
+            if clean.size < SAMPLE_RATE:
+                continue
+            vector = self._embed(clean, SAMPLE_RATE)
+            if vector is not None:
+                vectors.append(vector)
+                used += 1
+                pitch = self._pitch(raw, SAMPLE_RATE)
+                if pitch:
+                    pitches.append(pitch)
+        if len(vectors) < 2:
+            return False, 0.0, {
+                "reason": "Need at least two usable recordings (1 second or longer each).",
+                "samples": used,
+            }
+        if len(pitches) >= 2:
+            ratio = min(pitches) / max(pitches)
+            if ratio < 0.65:
+                return False, round(ratio, 3), {
+                    "reason": "Those recordings sound like different speakers.",
+                    "pitch_ratio": round(ratio, 3),
+                    "samples": used,
+                }
+        consistency = min(
+            float(np.dot(vectors[i], vectors[j]))
+            for i in range(len(vectors))
+            for j in range(i + 1, len(vectors))
+        )
+        limit = 0.60 if self._mode == "resemblyzer" else 0.80
+        if consistency < limit:
+            return False, round(consistency, 3), {
+                "reason": "Those recordings sound like different speakers.",
+                "consistency": round(consistency, 3),
+                "samples": used,
+            }
+        mean = np.mean(vectors, axis=0)
+        mean /= np.linalg.norm(mean) or 1.0
+        self._save(mean, name)
         spread = float(np.mean([np.dot(v, mean) for v in vectors]))
-        return True, spread
+        return True, round(spread, 3), {
+            "consistency": round(consistency, 3),
+            "samples": used,
+            "mode": self._mode,
+        }
 
     def verify(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[bool, float]:
         if not cfg.VOICE_LOCK_ENABLED:
@@ -715,6 +850,15 @@ class VoiceEngine:
         else:
             self.speaker.speak("I could not capture enough speech. Please try again.")
         return ok, round(score, 3), self.verifier.mode
+
+    def enroll_samples(self, blobs: list[bytes], name: str = "owner"
+                       ) -> tuple[bool, float, str, dict]:
+        verifier = self.verifier
+        if verifier is None:
+            return False, 0.0, "loading", {"reason": "Voice engine is still loading."}
+        audios = [decode_wav_bytes(blob) for blob in blobs]
+        ok, score, detail = verifier.enroll_samples(audios, name=name)
+        return ok, score, verifier.mode, detail
 
     def test_voice(self) -> tuple[bool, float]:
         self.speaker.speak("Say a few words so I can check your voice.")

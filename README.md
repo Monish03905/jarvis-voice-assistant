@@ -24,6 +24,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 | Stack | Python 3.10 · FastAPI · React 18 HUD · Ollama · Resemblyzer voiceprint · Windows UI Automation |
 | Run it | `.\install.ps1` → `.\.venv\Scripts\python.exe start.py` (HUD at `http://127.0.0.1:8000`) |
 | No microphone? | Start with `--no-voice` and drive it by text |
+| Devices | Dell laptop + Nothing Phone 2a Plus are the only trusted clients; anything else is refused until you enroll it |
 | Privacy | Offline brain by default; cloud models and keys are opt-in |
 
 ## Contents
@@ -47,6 +48,7 @@ JARVIS listens for **"Hey Jarvis"**, verifies that the speaker is you, reasons w
 - [Agents, self-evolution and the coding factory](#agents-self-evolution-and-the-coding-factory)
 - [Software factory](#software-factory)
 - [Debugging engine and skill versioning](#debugging-engine-and-skill-versioning)
+- [Personal device ecosystem](#personal-device-ecosystem)
 - [Email accounts](#email-accounts)
 - [Browser automation and phone](#browser-automation-and-phone)
 - [API surface](#api-surface)
@@ -185,6 +187,7 @@ Interactive API docs live at `http://127.0.0.1:8000/docs` — every HUD action i
 The code is complete; these steps bind JARVIS to you and your accounts. Each one is local to your machine — nothing is stored in the repository.
 
 - [ ] **Lock the microphone to your voice.** HUD → **Enroll my voice** (or `POST /api/voice/enroll`), then speak for about 12 seconds. The voiceprint is written to `data/voiceprint.npy`; until you enroll, JARVIS warns that the lock is open.
+- [ ] **Trust only your two devices.** The allowlist starts with *Nothing Phone 2a Plus* and *Dell laptop*. Generate a payload on the laptop (`GET /api/pair/payload`) and enter it on the phone; enroll anything else with `POST /api/owner/devices`. Details: [Personal device ecosystem](#personal-device-ecosystem).
 - [ ] **Link your mail accounts.** `python tools/link_email.py` for each label (`personal`, `college`, …), or `--test` to verify what is already linked. Use app passwords — see [Email accounts](#email-accounts).
 - [ ] **Add cloud keys (optional).** `python tools/collect_keys.py` prompts for Kimi K3, Gemini, OpenAI, Claude, ElevenLabs, weather/news and Home Assistant, and writes only to the git-ignored `.env`. Without keys the local brain stays in charge. Full list: [docs/API_KEYS.md](docs/API_KEYS.md).
 - [ ] **Connect Home Assistant (optional).** Put `HASS_URL` and a long-lived `HASS_TOKEN` in `.env`, then try *"Turn off the living room light"*.
@@ -524,6 +527,136 @@ EVOLUTION_ISOLATE=true
 
 Guide and limits: [docs/DEBUGGING.md](docs/DEBUGGING.md).
 
+## Personal device ecosystem
+
+JARVIS is one brain with two bodies. The **Dell laptop** runs the core — model,
+memory, agents, skills — and the **Nothing Phone 2a Plus** is a companion
+client that can reach it. Those two devices are trusted out of the box; every
+other device is refused at pairing time until you enroll it explicitly.
+
+```mermaid
+flowchart LR
+    Phone["Nothing Phone 2a Plus"] -->|"Bearer session + nonce"| GW
+    subgraph Laptop["Dell laptop — JARVIS Core"]
+        HUD["Cinematic HUD"] --> GW["Owner Authorization Gateway"]
+        GW -->|"low: run"| Core["Brain · memory · agents · skills"]
+        GW -->|"medium: confirm"| Core
+        GW -->|"high: confirm + code"| Core
+    end
+```
+
+**The gate, in one line**
+
+```text
+voice score → trusted device → fresh nonce → voice challenge → risk level
+            → confirm / strong auth → execute → verify → report → audit
+```
+
+| Situation | Result |
+| --- | --- |
+| Owner, laptop, low risk | runs |
+| Owner, phone, medium risk (`open chrome`, write a file) | runs after `confirm: true` |
+| Owner, phone, high risk (delete, shutdown, send mail, pay) | `confirm: true` **and** the code shown on the laptop HUD |
+| Different speaker / low confidence | refused, or asked to repeat and answer a challenge |
+| Replayed recording or reused nonce | refused as suspicious |
+| Unknown device | refused at pairing and at the API gate |
+| Phone lost | revoke it; its sessions die immediately |
+| Too many failures | automatic emergency lock (`423 Locked`) |
+
+<details>
+<summary><b>Try it in 60 seconds (laptop only)</b></summary>
+
+```bash
+# 1. who is trusted, is the gate locked?
+curl http://127.0.0.1:8000/api/owner/status
+
+# 2. a QR/URI pairing payload for the phone (local only)
+curl "http://127.0.0.1:8000/api/pair/payload?device_name=Nothing%20Phone%202a%20Plus"
+
+# 3. enroll a second phone explicitly
+curl -X POST http://127.0.0.1:8000/api/owner/devices   -H "Content-Type: application/json"   -d '{"name":"Pixel 9","kind":"phone","confirm":true}'
+
+# 4. freeze everything, then lift it
+curl -X POST "http://127.0.0.1:8000/api/owner/lock?reason=testing"
+curl -X POST http://127.0.0.1:8000/api/owner/unlock -d '{"pin":""}'
+```
+</details>
+
+<details>
+<summary><b>Enroll the owner voice from several recordings</b></summary>
+
+`POST /api/voice/enroll/samples` takes 2–5 base64 WAV clips recorded on the
+laptop. The profile is built only if the clips agree on pitch (ratio ≥ 0.65)
+and embedding similarity; two different speakers are rejected, so a sample
+cannot be slipped into someone else's enrollment.
+
+```bash
+python - <<'PY'
+import base64, json, pathlib, urllib.request
+clips = [base64.b64encode(pathlib.Path(p).read_bytes()).decode() for p in
+         ("data/enroll1.wav", "data/enroll2.wav", "data/enroll3.wav")]
+req = urllib.request.Request("http://127.0.0.1:8000/api/voice/enroll/samples",
+      data=json.dumps({"samples": clips}).encode(),
+      headers={"Content-Type": "application/json"})
+print(urllib.request.urlopen(req).read().decode())
+PY
+```
+</details>
+
+<details>
+<summary><b>Gateway endpoints</b></summary>
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/owner/status` | trust list, lock state, thresholds, recent attempts |
+| `GET /api/owner/attempts` | failed-authentication monitoring |
+| `GET/POST/DELETE /api/owner/devices` | list, enroll, untrust |
+| `POST /api/owner/nonce` | single-use nonce for a state-changing remote call |
+| `POST /api/owner/challenge` | random phrase a voice command must repeat |
+| `POST /api/owner/strong-auth` | numeric code, shown on the laptop HUD only |
+| `POST /api/owner/authorize` | dry-run the pipeline for any proposed action |
+| `POST /api/owner/lock`, `/api/owner/unlock` | emergency lock control |
+| `GET /api/pair/payload` | QR/URI for a trusted device (PNG if `qrcode` is installed) |
+
+`POST /api/command` accepts `confirm`, `pin`, `nonce`, `voice_verified`,
+`voice_score` and `voice_prompt`; it answers `409` with the decision when more
+proof is needed and `403` when the gateway refuses.
+</details>
+
+<details>
+<summary><b>Settings and the 12-phase plan</b></summary>
+
+```ini
+OWNER_TRUSTED_DEVICES=Nothing Phone 2a Plus|phone;Dell laptop|laptop
+OWNER_REQUIRE_TRUSTED=true
+OWNER_VOICE_REQUIRED=true
+OWNER_PIN_HASH=            # sha256 hex; empty = HUD-issued codes
+AUTH_MAX_FAILURES=5
+AUTH_FAILURE_WINDOW_MINUTES=15
+AUTH_LOCK_MINUTES=30
+GATEWAY_CHALLENGE_TTL=120
+GATEWAY_NONCE_TTL=300
+```
+
+| Phase | Status |
+| --- | --- |
+| 1. Owner identity and voice authentication | shipped |
+| 2. Trusted-device pairing and the authorization gateway | shipped |
+| 3. Windows desktop client (installer, tray, autostart) | specified, not built |
+| 4. Android companion (Kotlin + Compose, foreground mic) | specified, not built |
+| 5. Secure communication (LAN/tunnel, WebSocket, revocation) | pairing, revocation and trusted-session WebSocket auth shipped; tunnel setup is user-side |
+| 6. Device skill integration | Windows skills shipped; Android skill bridge pending |
+| 7. Shared memory and task sync | memory/tasks shared through the core API |
+| 8. Remote laptop control | `/api/command` from a paired phone |
+| 9. Background voice experience | laptop only; phone needs a foreground service |
+| 10. Cross-device autonomous tasks | plans and agents run on the core |
+| 11. Advanced HUD and mobile UI | HUD shipped; mobile UI pending |
+| 12. Proactive personal intelligence | suggestions and briefing shipped |
+
+Full detail, client contract and honest limits:
+[docs/DEVICE_ECOSYSTEM.md](docs/DEVICE_ECOSYSTEM.md).
+</details>
+
 ## Email accounts
 
 Use the local linker; it hides the password, tests IMAP + SMTP, and writes only to the git-ignored `.env`:
@@ -586,8 +719,13 @@ Phone Link has no public API. JARVIS drives its UI through Windows UI Automation
 | GET | `/api/home` | Home Assistant summary |
 | GET | `/api/news?category=technology` | headlines |
 | GET | `/api/voice` | voice status |
-| POST | `/api/voice/enroll`, `/api/voice/test` | enrol or verify a voiceprint |
+| POST | `/api/voice/enroll`, `/api/voice/enroll/samples`, `/api/voice/test` | enrol (single recording or 2–5 WAV samples) or verify a voiceprint |
 | DELETE | `/api/voice` | forget the voiceprint |
+| GET | `/api/owner/status`, `/api/owner/attempts` | owner gate state, trusted devices, failed authentications |
+| POST | `/api/owner/authorize`, `/api/owner/nonce`, `/api/owner/challenge` | run the gate, issue a nonce, issue a voice challenge |
+| POST | `/api/owner/strong-auth`, `/api/owner/lock`, `/api/owner/unlock` | code for high-risk actions, emergency lock and unlock |
+| GET/POST/DELETE | `/api/owner/devices` | list, enroll and untrust devices |
+| GET | `/api/pair/payload` | QR/URI payload for a trusted device |
 | GET/POST | `/api/money`, `/api/money/expense`, `/api/money/income`, `/api/money/budget` | ledger |
 | GET/POST | `/api/contacts` | contact book |
 | GET | `/api/browser/status` | automation Chrome profile |
@@ -636,7 +774,7 @@ The voice pipeline needs a real microphone and voice enrolment, so it is verifie
 
 ## Operations, diagnostics, and CI
 
-JARVIS 3.1.0 is designed to be operated, not just demoed.
+JARVIS 3.2.0 is designed to be operated, not just demoed.
 
 - **Structured logs:** `logs/jarvis.log` rotates at 5 MB × 3; set `LOG_JSON=1` for JSON lines.
 - **Live snapshot:** `GET /api/diagnostics` returns version, platform, settings, security switches, capability status, DB counts, plugin/MCP names and disk space — no secrets. Add `?logs=true` for a redacted log tail.

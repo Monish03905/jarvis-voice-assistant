@@ -1,7 +1,7 @@
 # JARVIS Development Roadmap
 
-Status of the JARVIS 2.0 upgrade specification (20 sections) as of **2026-11-22**.
-Version: **3.1.0**. Every item marked done has working code plus tests or a
+Status of the JARVIS 2.0 upgrade specification (20 sections) as of **2026-12-01**.
+Version: **3.2.0**. Every item marked done has working code plus tests or a
 verified manual pass; anything waiting on user-side credentials is called out.
 
 Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not started
@@ -182,6 +182,22 @@ Legend: `[x]` shipped · `[~]` shipped, awaiting user-side setup · `[ ]` not st
 - [ ] Browser-driven end-to-end verification for repairs (unit/API suites today)
 - [ ] AST/symbol-level repair instead of model whole-file rewrites
 - [ ] Skill snapshots for plugins and the frontend build, beyond `backend/skills/`
+
+## Phase 22 — Personal device ecosystem and owner gateway
+
+- [x] Trusted-device allowlist in SQLite, seeded with **Nothing Phone 2a Plus** and **Dell laptop** only; unlisted devices are refused at pairing and at the remote API gate (`backend/owner_gateway.py`, `trusted_devices`)
+- [x] Owner Authorization Gateway shared by `/api/command`, `/api/owner/authorize` and available to agents/plugins: voice score → trusted device → single-use nonce → voice challenge → risk → confirm/strong auth (`authorize()`)
+- [x] Risk policy: low runs, medium needs `confirm=true`, high needs `confirm=true` plus the numeric code or owner PIN; laptop-side destructive commands keep the agent's own modal
+- [x] Anti-replay: single-use device-bound nonces for remote writes and random challenge phrases a recording cannot answer
+- [x] Emergency lock, manual and automatic after `AUTH_MAX_FAILURES` denials; local unlock, PIN/code for remote; `/api/owner/attempts` for monitoring
+- [x] Multi-recording voice enrollment with cross-sample embedding consistency and pitch checks (`/api/voice/enroll/samples`); WAV decoding for phone recordings
+- [x] QR/URI pairing payload (`/api/pair/payload`) with optional QR PNG; device revocation already deletes sessions
+- [x] Three new capability entries (`owner_gateway`, `trusted_devices`, `emergency_lock`); 21 new offline tests (181 total)
+- [x] `docs/DEVICE_ECOSYSTEM.md` plus README, architecture, operations and `.env.example` updates
+- [ ] Windows desktop client (phase 3): installer, tray icon, autostart, HUD shell, model manager
+- [ ] Android companion (phase 4): Kotlin + Jetpack Compose, foreground microphone service, phone skills
+- [x] Remote WebSocket clients need a paired trusted session, an unlocked gateway, and their commands pass through the same authorization pipeline
+- [ ] End-to-end encrypted transport beyond TLS plus a private tunnel (phase 5)
 
 ---
 
